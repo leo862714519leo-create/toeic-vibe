@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>TOEIC Vibe — 靠語感直覺、不死背詞性的多益核心單字系統</title>
+  <meta
+    name="description"
+    content="零廣告、完全免費的多益語感單字 PWA。拋開死背詞性與字典翻譯，透過情境氣場盲測、語氣正式度／強硬度座標圖、老外順口語塊與 SRS 記憶曲線建立母語級直覺。"
+  />
+  <meta name="theme-color" content="#F5F1E8" id="meta-theme-color" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="TOEIC Vibe" />
+
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="64x64" href="./icons/favicon-64.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- ==================== Top Sticky Header ==================== -->
+  <header class="top-header">
+    <div class="header-inner">
+      <a href="#vibe" class="brand-lockup" id="brand-home-link">
+        <img src="./icons/icon-192.png" alt="TOEIC Vibe Logo" class="brand-logo" />
+        <div class="brand-titles">
+          <h1 class="brand-name">TOEIC Vibe</h1>
+          <span class="brand-tagline">語感直覺・零詞性死背</span>
+        </div>
+      </a>
+
+      <nav class="desktop-nav" aria-label="主要學習模式">
+        <button type="button" class="nav-tab active" data-view="vibe" id="nav-desktop-vibe">
+          情境盲測
+        </button>
+        <button type="button" class="nav-tab" data-view="chunks" id="nav-desktop-chunks">
+          語塊順口練
+        </button>
+        <button type="button" class="nav-tab" data-view="atlas" id="nav-desktop-atlas">
+          語氣座標字庫
+        </button>
+        <button type="button" class="nav-tab" data-view="srs" id="nav-desktop-srs">
+          記憶喚醒
+          <span class="nav-badge" id="desktop-due-badge">0</span>
+        </button>
+        <button type="button" class="nav-tab" data-view="coach" id="nav-desktop-coach">
+          微差 &amp; AI 造卡
+        </button>
+      </nav>
+
+      <div class="header-actions">
+        <button
+          type="button"
+          class="icon-btn install-btn"
+          id="btn-install-pwa"
+          style="display: none;"
+          title="安裝 App 到手機或電腦桌面，支援離線使用"
+        >
+          安裝 App
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
+          id="btn-theme-toggle"
+          aria-label="切換深淺色主題"
+          title="切換紙感淺色／深色模式"
+        >
+          <span id="theme-toggle-label">深色</span>
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
+          id="btn-open-settings"
+          aria-label="語音、AI 金鑰與備份設定"
+          title="設定與學習備份"
+        >
+          設定
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================== Main Content ==================== -->
+  <main class="app-main">
+    <!-- Global Compact Status & Voice Strip -->
+    <div class="status-strip" aria-label="學習狀態與發音設定">
+      <div class="status-metrics">
+        <div class="metric-item">
+          <span>已內化語感</span>
+          <span class="metric-num" id="stat-mastered-count">0 / 60</span>
+        </div>
+        <div class="metric-item">
+          <span>待喚醒</span>
+          <span class="metric-num" id="stat-due-count">0</span>
+        </div>
+        <div class="metric-item">
+          <span>今日手感</span>
+          <span class="metric-num" id="stat-today-count">0 題</span>
+        </div>
+      </div>
+
+      <div class="voice-quick-controls">
+        <select id="select-voice-accent" class="mini-select" aria-label="發音口音">
+          <option value="en-US">美式口音 US</option>
+          <option value="en-GB">英式口音 UK</option>
+          <option value="en-AU">澳式口音 AU</option>
+        </select>
+        <select id="select-voice-rate" class="mini-select" aria-label="朗讀語速">
+          <option value="0.85">0.85x 慢速清晰</option>
+          <option value="1" selected>1.0x 自然語速</option>
+          <option value="1.15">1.15x 實戰快刷</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- ==================== VIEW 1: 情境氣場盲測 (Vibe Check) ==================== -->
+    <section class="view-panel active" id="view-vibe" aria-labelledby="nav-desktop-vibe">
+      <div class="filter-scroll" id="vibe-scene-filters" role="tablist" aria-label="職場情境篩選"></div>
+      <div id="vibe-card-mount"></div>
+    </section>
+
+    <!-- ==================== VIEW 2: 語塊順口練 (Chunk Flow) ==================== -->
+    <section class="view-panel" id="view-chunks" aria-labelledby="nav-desktop-chunks">
+      <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+        <div class="segmented-bar" role="tablist" aria-label="語塊練習子模式">
+          <button type="button" class="seg-btn active" data-chunk-mode="collocation" id="btn-chunk-mode-collocation">
+            老外順口搭檔 vs. 中式陷阱
+          </button>
+          <button type="button" class="seg-btn" data-chunk-mode="ear" id="btn-chunk-mode-ear">
+            純盲聽抓氣場
+          </button>
+        </div>
+        <span style="font-size: 0.82rem; color: var(--ink-muted); margin-bottom: 14px;">
+          不記文法規則，直接用耳朵記住最順口的聲音組合
+        </span>
+      </div>
+      <div id="chunks-stage-mount"></div>
+    </section>
+
+    <!-- ==================== VIEW 3: 語氣座標圖 & 字庫 (Vibe Atlas) ==================== -->
+    <section class="view-panel" id="view-atlas" aria-labelledby="nav-desktop-atlas">
+      <div class="filter-scroll" id="atlas-scene-filters" aria-label="字庫情境篩選"></div>
+
+      <div class="atlas-layout">
+        <div class="vibe-map-box">
+          <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; gap: 8px; flex-wrap: wrap;">
+            <h2 style="font-size: 1rem; font-weight: 800; margin: 0;">語氣場合雙軸座標圖</h2>
+            <span style="font-size: 0.76rem; color: var(--ink-muted);">點選任一圓點即時試聽並查看氣場</span>
+          </div>
+          <div class="vibe-map-canvas" id="vibe-map-canvas">
+            <div class="map-axis-x"></div>
+            <div class="map-axis-y"></div>
+            <div class="quadrant-label q-tl">日常 × 強硬警示</div>
+            <div class="quadrant-label q-tr">正式合約 × 鐵律規定</div>
+            <div class="quadrant-label q-bl">日常 × 柔和彈性</div>
+            <div class="quadrant-label q-br">正式商務 × 委婉禮遇</div>
+            <div id="vibe-map-dots"></div>
+          </div>
+          <div style="display: flex; justify-content: space-between; font-size: 0.73rem; color: var(--ink-muted); margin-top: 8px;">
+            <span>← 口語日常 (Casual)</span>
+            <span>橫軸：場合正式度 ｜ 縱軸：語氣強硬度</span>
+            <span>正式公文 (Formal) →</span>
+          </div>
+        </div>
+
+        <div class="atlas-inspector" id="atlas-inspector-mount"></div>
+      </div>
+
+      <div class="search-bar-row">
+        <input
+          type="search"
+          id="input-atlas-search"
+          class="search-input"
+          placeholder="搜尋英文單字、腦中畫面、語塊或出沒場合（例如：報銷、免費、合約）..."
+        />
+        <select id="select-atlas-filter" class="mini-select" style="height: 40px; padding: 0 12px; font-size: 0.85rem;">
+          <option value="all">全部狀態</option>
+          <option value="starred">已收藏重點</option>
+          <option value="unseen">尚未練過</option>
+          <option value="learning">熟練養成中</option>
+          <option value="mastered">已內化直覺</option>
+          <option value="custom">自建／AI 語感卡</option>
+        </select>
+      </div>
+
+      <div class="deck-grid" id="atlas-deck-grid"></div>
+    </section>
+
+    <!-- ==================== VIEW 4: SRS 智慧記憶曲線複習 ==================== -->
+    <section class="view-panel" id="view-srs" aria-labelledby="nav-desktop-srs">
+      <div id="srs-view-mount"></div>
+    </section>
+
+    <!-- ==================== VIEW 5: 微差實驗室 & AI 語感造卡 ==================== -->
+    <section class="view-panel" id="view-coach" aria-labelledby="nav-desktop-coach">
+      <div class="segmented-bar" role="tablist" aria-label="微差實驗室與造卡工廠">
+        <button type="button" class="seg-btn active" data-coach-tab="nuance" id="btn-coach-tab-nuance">
+          易混淆字「微差對決」
+        </button>
+        <button type="button" class="seg-btn" data-coach-tab="builder" id="btn-coach-tab-builder">
+          AI 語感造卡 &amp; 貼文抓字
+        </button>
+      </div>
+
+      <div id="coach-stage-mount"></div>
+    </section>
+  </main>
+
+  <!-- ==================== Mobile Fixed Bottom Navigation ==================== -->
+  <nav class="mobile-nav" aria-label="行動版主選單">
+    <button type="button" class="mobile-tab active" data-view="vibe" id="nav-mobile-vibe">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>
+      </svg>
+      <span>盲測</span>
+    </button>
+    <button type="button" class="mobile-tab" data-view="chunks" id="nav-mobile-chunks">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9 18V5l12-2v13"></path>
+        <circle cx="6" cy="18" r="3"></circle>
+        <circle cx="18" cy="16" r="3"></circle>
+      </svg>
+      <span>語塊</span>
+    </button>
+    <button type="button" class="mobile-tab" data-view="atlas" id="nav-mobile-atlas">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="10"></circle>
+        <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>
+      </svg>
+      <span>座標</span>
+    </button>
+    <button type="button" class="mobile-tab" data-view="srs" id="nav-mobile-srs">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="23 4 23 10 17 10"></polyline>
+        <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+      </svg>
+      <span>喚醒</span>
+      <span class="mobile-badge" id="mobile-due-badge" style="display: none;">0</span>
+    </button>
+    <button type="button" class="mobile-tab" data-view="coach" id="nav-mobile-coach">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"></path>
+      </svg>
+      <span>微差AI</span>
+    </button>
+  </nav>
+
+  <!-- ==================== Word Detail Modal ==================== -->
+  <div class="modal-backdrop" id="modal-word-detail" role="dialog" aria-modal="true" aria-labelledby="modal-word-title">
+    <div class="modal-dialog" id="modal-word-content"></div>
+  </div>
+
+  <!-- ==================== Settings & Backup Modal ==================== -->
+  <div class="modal-backdrop" id="modal-settings" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 class="modal-title" id="settings-modal-title">設定、AI 語感教練與學習備份</h2>
+        <button type="button" class="icon-btn" id="btn-close-settings">關閉</button>
+      </div>
+
+      <p style="font-size: 0.86rem; color: var(--ink-secondary); margin-top: 0;">
+        內建 60 張核心語感卡、2D 語氣座標、語音朗讀與 SRS 記憶曲線皆可 <strong>100% 免費離線使用</strong>。若選填免費 Gemini API Key，還能無限生成自訂新單字的語感卡與任意雙字微差對決。
+      </p>
+
+      <div class="form-field">
+        <label class="form-label" for="input-gemini-key">Gemini API Key（選填，僅存於你自己的瀏覽器本機）</label>
+        <input
+          type="password"
+          id="input-gemini-key"
+          class="text-input"
+          placeholder="貼上 AIzaSy... 開頭的免費金鑰"
+          autocomplete="off"
+        />
+      </div>
+
+      <div class="form-field">
+        <label class="form-label" for="select-gemini-model">AI 模型選擇（支援自動偵測與容錯切換）</label>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <select id="select-gemini-model" class="text-input" style="flex: 1; min-width: 190px;">
+            <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（預設極速穩定）</option>
+            <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
+          </select>
+          <button type="button" class="secondary-btn" id="btn-detect-models">偵測可用模型</button>
+        </div>
+      </div>
+
+      <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;">
+        <button type="button" class="primary-btn" id="btn-save-api-settings">儲存金鑰設定</button>
+        <button type="button" class="secondary-btn" id="btn-clear-api-key">清除金鑰</button>
+      </div>
+      <div id="api-settings-feedback" style="font-size: 0.82rem; color: var(--ink-secondary); margin-bottom: 18px;"></div>
+
+      <hr style="border: 0; border-top: 1px solid var(--border-hairline); margin: 18px 0;" />
+
+      <h3 style="font-size: 0.95rem; font-weight: 800; margin: 0 0 8px 0;">學習進度與自建字庫備份</h3>
+      <p style="font-size: 0.82rem; color: var(--ink-secondary); margin: 0 0 12px 0;">
+        一鍵匯出 `.json` 備份檔，換手機或換電腦也能無縫接續你的 SRS 記憶曲線與 AI 自建語感卡。
+      </p>
+      <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+        <button type="button" class="secondary-btn" id="btn-export-backup">匯出學習紀錄 (.json)</button>
+        <label class="secondary-btn" style="cursor: pointer;">
+          匯入備份檔
+          <input type="file" id="input-import-backup" accept="application/json,.json" style="display: none;" />
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-banner" id="toast-banner" role="status" aria-live="polite"></div>
+
+  <script src="./data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
