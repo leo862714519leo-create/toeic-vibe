@@ -41,6 +41,9 @@
         <button type="button" class="nav-tab active" data-view="vibe" id="nav-desktop-vibe">
           情境盲測
         </button>
+        <button type="button" class="nav-tab" data-view="flashcards" id="nav-desktop-flashcards">
+          經典字卡
+        </button>
         <button type="button" class="nav-tab" data-view="chunks" id="nav-desktop-chunks">
           語塊順口練
         </button>
@@ -52,7 +55,7 @@
           <span class="nav-badge" id="desktop-due-badge">0</span>
         </button>
         <button type="button" class="nav-tab" data-view="coach" id="nav-desktop-coach">
-          微差 &amp; AI 造卡
+          AI 擴充 &amp; 微差
         </button>
       </nav>
 
@@ -94,8 +97,8 @@
     <div class="status-strip" aria-label="學習狀態與發音設定">
       <div class="status-metrics">
         <div class="metric-item">
-          <span>已內化語感</span>
-          <span class="metric-num" id="stat-mastered-count">0 / 60</span>
+          <span>已內化字庫</span>
+          <span class="metric-num" id="stat-mastered-count">0 / 180</span>
         </div>
         <div class="metric-item">
           <span>待喚醒</span>
@@ -125,6 +128,12 @@
     <section class="view-panel active" id="view-vibe" aria-labelledby="nav-desktop-vibe">
       <div class="filter-scroll" id="vibe-scene-filters" role="tablist" aria-label="職場情境篩選"></div>
       <div id="vibe-card-mount"></div>
+    </section>
+
+    <!-- ==================== VIEW 1B: 經典翻面單字卡專區 (Classic Flashcards) ==================== -->
+    <section class="view-panel" id="view-flashcards" aria-labelledby="nav-desktop-flashcards">
+      <div class="filter-scroll" id="fc-level-filters" role="tablist" aria-label="多益分數級距篩選"></div>
+      <div id="fc-stage-mount"></div>
     </section>
 
     <!-- ==================== VIEW 2: 語塊順口練 (Chunk Flow) ==================== -->
@@ -179,15 +188,21 @@
           type="search"
           id="input-atlas-search"
           class="search-input"
-          placeholder="搜尋英文單字、腦中畫面、語塊或出沒場合（例如：報銷、免費、合約）..."
+          placeholder="搜尋英文單字、詞性中譯、腦中畫面、同義字或場合（共 180+ 核心字）..."
         />
+        <select id="select-atlas-level" class="mini-select" style="height: 40px; padding: 0 12px; font-size: 0.85rem;">
+          <option value="all">全部多益級距</option>
+          <option value="600">600+ 基礎必背</option>
+          <option value="750">750+ 商務主力</option>
+          <option value="860">860+ 金色證書</option>
+        </select>
         <select id="select-atlas-filter" class="mini-select" style="height: 40px; padding: 0 12px; font-size: 0.85rem;">
           <option value="all">全部狀態</option>
           <option value="starred">已收藏重點</option>
           <option value="unseen">尚未練過</option>
           <option value="learning">熟練養成中</option>
           <option value="mastered">已內化直覺</option>
-          <option value="custom">自建／AI 語感卡</option>
+          <option value="custom">自建／AI 擴充字</option>
         </select>
       </div>
 
@@ -199,14 +214,17 @@
       <div id="srs-view-mount"></div>
     </section>
 
-    <!-- ==================== VIEW 5: 微差實驗室 & AI 語感造卡 ==================== -->
+    <!-- ==================== VIEW 5: AI 無限擴充字庫 & 微差實驗室 ==================== -->
     <section class="view-panel" id="view-coach" aria-labelledby="nav-desktop-coach">
-      <div class="segmented-bar" role="tablist" aria-label="微差實驗室與造卡工廠">
-        <button type="button" class="seg-btn active" data-coach-tab="nuance" id="btn-coach-tab-nuance">
+      <div class="segmented-bar" role="tablist" aria-label="AI擴充與微差實驗室">
+        <button type="button" class="seg-btn active" data-coach-tab="expand" id="btn-coach-tab-expand">
+          🚀 AI 一鍵擴充新單字包
+        </button>
+        <button type="button" class="seg-btn" data-coach-tab="nuance" id="btn-coach-tab-nuance">
           易混淆字「微差對決」
         </button>
         <button type="button" class="seg-btn" data-coach-tab="builder" id="btn-coach-tab-builder">
-          AI 語感造卡 &amp; 貼文抓字
+          指定造卡 &amp; 貼文抓字
         </button>
       </div>
 
@@ -215,12 +233,20 @@
   </main>
 
   <!-- ==================== Mobile Fixed Bottom Navigation ==================== -->
-  <nav class="mobile-nav" aria-label="行動版主選單">
+  <nav class="mobile-nav six-tabs" aria-label="行動版主選單">
     <button type="button" class="mobile-tab active" data-view="vibe" id="nav-mobile-vibe">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
         <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>
       </svg>
       <span>盲測</span>
+    </button>
+    <button type="button" class="mobile-tab" data-view="flashcards" id="nav-mobile-flashcards">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+        <line x1="7" y1="9" x2="17" y2="9"></line>
+        <line x1="7" y1="14" x2="13" y2="14"></line>
+      </svg>
+      <span>字卡</span>
     </button>
     <button type="button" class="mobile-tab" data-view="chunks" id="nav-mobile-chunks">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
@@ -249,7 +275,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
         <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"></path>
       </svg>
-      <span>微差AI</span>
+      <span>AI擴充</span>
     </button>
   </nav>
 
@@ -262,12 +288,12 @@
   <div class="modal-backdrop" id="modal-settings" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
     <div class="modal-dialog">
       <div class="modal-header">
-        <h2 class="modal-title" id="settings-modal-title">設定、AI 語感教練與學習備份</h2>
+        <h2 class="modal-title" id="settings-modal-title">設定、AI 無限擴充與學習備份</h2>
         <button type="button" class="icon-btn" id="btn-close-settings">關閉</button>
       </div>
 
       <p style="font-size: 0.86rem; color: var(--ink-secondary); margin-top: 0;">
-        內建 60 張核心語感卡、2D 語氣座標、語音朗讀與 SRS 記憶曲線皆可 <strong>100% 免費離線使用</strong>。若選填免費 Gemini API Key，還能無限生成自訂新單字的語感卡與任意雙字微差對決。
+        內建 <strong>180 張多益核心單字卡</strong>（同時支援「經典翻面字卡」與「語感盲測／座標」）、多國語音朗讀與 SRS 記憶曲線皆可 <strong>100% 免費離線使用</strong>。選填免費 Gemini API Key 後，更可一鍵無限自動擴充全新單字包！
       </p>
 
       <div class="form-field">
@@ -302,7 +328,7 @@
 
       <h3 style="font-size: 0.95rem; font-weight: 800; margin: 0 0 8px 0;">學習進度與自建字庫備份</h3>
       <p style="font-size: 0.82rem; color: var(--ink-secondary); margin: 0 0 12px 0;">
-        一鍵匯出 `.json` 備份檔，換手機或換電腦也能無縫接續你的 SRS 記憶曲線與 AI 自建語感卡。
+        一鍵匯出 `.json` 備份檔，換手機或換電腦也能無縫接續你的 SRS 記憶曲線與 AI 擴充字庫。
       </p>
       <div style="display: flex; gap: 8px; flex-wrap: wrap;">
         <button type="button" class="secondary-btn" id="btn-export-backup">匯出學習紀錄 (.json)</button>
@@ -317,6 +343,7 @@
   <div class="toast-banner" id="toast-banner" role="status" aria-live="polite"></div>
 
   <script src="./data.js"></script>
+  <script src="./data_extra.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

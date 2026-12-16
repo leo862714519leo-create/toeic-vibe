@@ -147,8 +147,23 @@
 
     atlasScene: "all",
     atlasSearch: "",
+    atlasLevelFilter: "all",
     atlasStatusFilter: "all",
     atlasSelectedId: "v01",
+
+    fc: {
+      level: "all",
+      scene: "all",
+      frontMode: "en-zh", // 'en-zh' | 'zh-en' | 'audio'
+      deckIds: [],
+      index: 0,
+      flipped: false,
+      showHint: false,
+      spellInput: "",
+      spellResult: null,
+      autoplay: false,
+      autoplayTimer: null
+    },
 
     srsSession: {
       active: false,
@@ -158,7 +173,8 @@
       chosenIdx: null
     },
 
-    coachTab: "nuance",
+    coachTab: "expand",
+    lastExpandedPack: [],
     offlineMatches: null,
     deferredInstallPrompt: null
   };
@@ -793,6 +809,468 @@
     `;
   }
 
+  // ==================== VIEW 1B: 經典翻面單字卡專區 (Classic Flashcards) ====================
+  function stopFlashcardAutoplay() {
+    if (ui.fc.autoplayTimer) {
+      clearTimeout(ui.fc.autoplayTimer);
+      ui.fc.autoplayTimer = null;
+    }
+    ui.fc.autoplay = false;
+  }
+
+  function getFilteredFlashcardPool() {
+    return getAllCards().filter((c) => {
+      if (ui.fc.scene !== "all" && c.scene !== ui.fc.scene) return false;
+      const lv = ui.fc.level;
+      if (lv === "600" || lv === "750" || lv === "860") {
+        return String(c.level || "750") === lv;
+      }
+      if (lv === "unmastered") return state.srs[c.id]?.level !== "mastered";
+      if (lv === "starred") return Boolean(state.starred[c.id]);
+      if (lv === "custom") return Boolean(c.isCustom);
+      return true;
+    });
+  }
+
+  function rebuildFlashcardDeck(shouldShuffle) {
+    const pool = getFilteredFlashcardPool();
+    const ids = pool.map((c) => c.id);
+    ui.fc.deckIds = shouldShuffle ? shuffleArray(ids) : ids;
+    ui.fc.index = 0;
+    ui.fc.flipped = false;
+    ui.fc.showHint = false;
+    ui.fc.spellInput = "";
+    ui.fc.spellResult = null;
+  }
+
+  function getCurrentFlashcard() {
+    const pool = getFilteredFlashcardPool();
+    const poolSet = new Set(pool.map((c) => c.id));
+    const validIds = ui.fc.deckIds.filter((id) => poolSet.has(id));
+    if (validIds.length !== pool.length) {
+      ui.fc.deckIds = pool.map((c) => c.id);
+    } else {
+      ui.fc.deckIds = validIds;
+    }
+    if (!ui.fc.deckIds.length) return null;
+    if (ui.fc.index >= ui.fc.deckIds.length) ui.fc.index = 0;
+    if (ui.fc.index < 0) ui.fc.index = ui.fc.deckIds.length - 1;
+    return getCardById(ui.fc.deckIds[ui.fc.index]);
+  }
+
+  function stepFlashcard(delta) {
+    if (!ui.fc.deckIds.length) return;
+    ui.fc.index = (ui.fc.index + delta + ui.fc.deckIds.length) % ui.fc.deckIds.length;
+    ui.fc.flipped = false;
+    ui.fc.showHint = false;
+    ui.fc.spellInput = "";
+    ui.fc.spellResult = null;
+    renderFlashcardsView();
+    const card = getCurrentFlashcard();
+    if (card && ui.fc.frontMode === "audio") {
+      setTimeout(() => speakText(card.word), 80);
+    }
+  }
+
+  function runAutoplayCycle() {
+    if (!ui.fc.autoplay || ui.view !== "flashcards") {
+      stopFlashcardAutoplay();
+      return;
+    }
+    const card = getCurrentFlashcard();
+    if (!card) {
+      stopFlashcardAutoplay();
+      renderFlashcardsView();
+      return;
+    }
+
+    if (!ui.fc.flipped) {
+      speakText(card.word);
+      ui.fc.autoplayTimer = setTimeout(() => {
+        if (!ui.fc.autoplay || ui.view !== "flashcards") return;
+        ui.fc.flipped = true;
+        renderFlashcardsView();
+        if (card.scenario?.sentence) {
+          speakText(card.scenario.sentence);
+        }
+        const waitMs = Math.min(5500, Math.max(2800, (card.scenario?.sentence?.length || 40) * 58));
+        ui.fc.autoplayTimer = setTimeout(() => {
+          if (!ui.fc.autoplay || ui.view !== "flashcards") return;
+          stepFlashcard(1);
+          runAutoplayCycle();
+        }, waitMs);
+      }, 2100);
+    } else {
+      stepFlashcard(1);
+      ui.fc.autoplayTimer = setTimeout(runAutoplayCycle, 400);
+    }
+  }
+
+  function renderFlashcardLevelFilters() {
+    const mount = document.getElementById("fc-level-filters");
+    if (!mount) return;
+    const all = getAllCards();
+    const c600 = all.filter((c) => String(c.level) === "600").length;
+    const c750 = all.filter((c) => String(c.level || "750") === "750").length;
+    const c860 = all.filter((c) => String(c.level) === "860").length;
+
+    const tabs = [
+      { id: "all", label: `全部字卡 (${all.length})` },
+      { id: "600", label: `600+ 基礎必背 (${c600})` },
+      { id: "750", label: `750+ 商務主力 (${c750})` },
+      { id: "860", label: `860+ 金色高頻 (${c860})` },
+      { id: "unmastered", label: "只刷未熟卡" },
+      { id: "starred", label: "★ 已收藏" },
+      { id: "custom", label: `✨ AI擴充 (${state.customCards.length})` }
+    ];
+
+    mount.innerHTML = tabs
+      .map(
+        (t) => `
+        <button
+          type="button"
+          class="filter-chip ${ui.fc.level === t.id ? "active" : ""}"
+          data-fc-level="${esc(t.id)}"
+        >
+          ${esc(t.label)}
+        </button>`
+      )
+      .join("");
+  }
+
+  function renderFlashcardsView() {
+    renderFlashcardLevelFilters();
+    const mount = document.getElementById("fc-stage-mount");
+    if (!mount) return;
+
+    const card = getCurrentFlashcard();
+    const total = ui.fc.deckIds.length;
+
+    const toolbarHtml = `
+      <div class="flashcard-toolbar">
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+          <select id="select-fc-scene" class="mini-select" style="height: 34px;" aria-label="字卡情境篩選">
+            <option value="all" ${ui.fc.scene === "all" ? "selected" : ""}>全部 6 大情境</option>
+            ${(window.VIBE_SCENES || [])
+              .map(
+                (s) =>
+                  `<option value="${esc(s.id)}" ${ui.fc.scene === s.id ? "selected" : ""}>${esc(
+                    s.short
+                  )}</option>`
+              )
+              .join("")}
+          </select>
+
+          <select id="select-fc-front-mode" class="mini-select" style="height: 34px;" aria-label="字卡正面模式">
+            <option value="en-zh" ${ui.fc.frontMode === "en-zh" ? "selected" : ""}>正面：看英文想中文</option>
+            <option value="zh-en" ${ui.fc.frontMode === "zh-en" ? "selected" : ""}>正面：看中文回想／拼英文</option>
+            <option value="audio" ${ui.fc.frontMode === "audio" ? "selected" : ""}>正面：🎧 純聽音辨字</option>
+          </select>
+        </div>
+
+        <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+          <button type="button" class="icon-btn" id="btn-fc-shuffle" title="隨機打亂目前這組字卡順序">
+            🔀 洗牌
+          </button>
+          <button
+            type="button"
+            class="icon-btn ${ui.fc.autoplay ? "autoplay-active" : ""}"
+            id="btn-fc-autoplay"
+            title="免動手通勤模式：自動唸單字 → 翻面唸例句 → 換下一張"
+          >
+            ${ui.fc.autoplay ? "⏸ 停止連播" : "🎧 通勤連播"}
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            data-jump-ai-expand="1"
+            title="用 AI 自動擴充更多不重複新單字"
+          >
+            🚀 擴充新字
+          </button>
+        </div>
+      </div>
+    `;
+
+    if (!card) {
+      mount.innerHTML = `
+        ${toolbarHtml}
+        <div class="paper-card" style="text-align: center; padding: 40px 20px;">
+          <p style="font-weight: 800; font-size: 1.05rem; margin: 0 0 8px 0;">此篩選分類目前沒有字卡</p>
+          <p style="font-size: 0.88rem; color: var(--ink-secondary); margin: 0 0 18px 0;">
+            ${
+              ui.fc.level === "custom"
+                ? "你還沒有生成過 AI 擴充單字包，點擊下方按鈕就能一鍵自動補進全新多益單字！"
+                : "可以切換回「全部字卡」，或點「🚀 擴充新字」自動生成更多單字。"
+            }
+          </p>
+          <div style="display: flex; justify-content: center; gap: 10px; flex-wrap: wrap;">
+            <button type="button" class="secondary-btn" id="btn-fc-reset-filters">顯示全部 ${getAllCards().length} 張字卡</button>
+            <button type="button" class="primary-btn" data-jump-ai-expand="1">🚀 去一鍵擴充新單字包</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const posText = card.pos || "核心詞";
+    const zhDefText = card.zhDef || card.coreFeel;
+    const lv = String(card.level || "750");
+    const lvClass = lv === "600" ? "lv-600" : lv === "860" ? "lv-860" : "lv-750";
+    const isStarred = Boolean(state.starred[card.id]);
+    const srs = state.srs[card.id];
+    const progressPct = total > 0 ? Math.round(((ui.fc.index + 1) / total) * 100) : 0;
+
+    let cardInnerHtml = "";
+    if (!ui.fc.flipped) {
+      // FRONT OF CLASSIC FLASHCARD
+      let centerContent = "";
+      if (ui.fc.frontMode === "en-zh") {
+        const hintChunk = card.chunks?.[0]?.en || "";
+        centerContent = `
+          <span class="fc-pos-pill">${esc(posText)}</span>
+          <h2 class="fc-big-word">${esc(card.word)}</h2>
+          ${card.phonetic ? `<span class="word-phonetic" style="font-size: 1.05rem;">${esc(card.phonetic)}</span>` : ""}
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 6px;">
+            <button type="button" class="speak-btn" data-speak-text="${esc(card.word)}">🔊 聽發音</button>
+            ${
+              hintChunk
+                ? `<button type="button" class="icon-btn" id="btn-fc-hint">
+                    ${ui.fc.showHint ? `💡 ${esc(hintChunk)}` : "💡 搭配詞提示"}
+                  </button>`
+                : ""
+            }
+          </div>
+        `;
+      } else if (ui.fc.frontMode === "zh-en") {
+        centerContent = `
+          <span class="fc-pos-pill">${esc(posText)}</span>
+          <h2 style="font-size: clamp(1.3rem, 3.2vw, 1.75rem); font-weight: 800; margin: 4px 0; max-width: 540px;">
+            ${esc(zhDefText)}
+          </h2>
+          <p style="font-size: 0.86rem; color: var(--ink-secondary); margin: 0;">
+            氣場提示：${esc(card.coreFeel)}
+          </p>
+          <div class="fc-spell-box" data-no-flip="1">
+            <input
+              type="text"
+              id="input-fc-spell"
+              class="text-input"
+              style="height: 36px; font-size: 0.9rem;"
+              placeholder="選用：試拼英文（首字母 ${esc(card.word.charAt(0))}...）"
+              value="${esc(ui.fc.spellInput)}"
+              autocomplete="off"
+            />
+            <button type="button" class="secondary-btn" id="btn-fc-check-spell" style="height: 36px; padding: 0 12px;">
+              對答案
+            </button>
+          </div>
+          ${
+            ui.fc.spellResult === "ok"
+              ? `<span style="color: var(--success); font-weight: 700; font-size: 0.85rem;">✅ 拼字完全正確！點卡片翻看完整家族與例句</span>`
+              : ui.fc.spellResult === "miss"
+              ? `<span style="color: var(--danger); font-weight: 700; font-size: 0.85rem;">差一點點！提示開頭是「${esc(
+                  card.word.slice(0, 2)
+                )}...」，或直接點卡片翻面</span>`
+              : ""
+          }
+        `;
+      } else {
+        // Audio-only front
+        centerContent = `
+          <button
+            type="button"
+            class="big-listen-btn"
+            data-speak-text="${esc(card.word)}"
+            aria-label="播放單字發音"
+          >
+            <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+            </svg>
+          </button>
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <span class="fc-pos-pill">${esc(posText)}</span>
+            <button type="button" class="icon-btn" data-speak-slow="${esc(card.word)}">🐢 0.78x 慢速重聽</button>
+          </div>
+          <div class="fc-spell-box" data-no-flip="1">
+            <input
+              type="text"
+              id="input-fc-spell"
+              class="text-input"
+              style="height: 36px; font-size: 0.9rem;"
+              placeholder="選用：聽音試拼單字..."
+              value="${esc(ui.fc.spellInput)}"
+              autocomplete="off"
+            />
+            <button type="button" class="secondary-btn" id="btn-fc-check-spell" style="height: 36px; padding: 0 12px;">
+              檢查
+            </button>
+          </div>
+          ${
+            ui.fc.spellResult === "ok"
+              ? `<span style="color: var(--success); font-weight: 700; font-size: 0.85rem;">✅ 聽音拼字命中！</span>`
+              : ui.fc.spellResult === "miss"
+              ? `<span style="color: var(--danger); font-weight: 700; font-size: 0.85rem;">再聽一次，或直接點卡片翻看正解！</span>`
+              : ""
+          }
+        `;
+      }
+
+      cardInnerHtml = `
+        <div class="fc-front-center">${centerContent}</div>
+        <div class="fc-flip-hint">
+          點擊卡片任意處（或按空白鍵）翻看詞性家族、同義字與雙語例句 ↻
+        </div>
+      `;
+    } else {
+      // BACK OF CLASSIC FLASHCARD (Complete Traditional Dictionary + Vibe Bridge)
+      cardInnerHtml = `
+        <div class="fc-back-body">
+          <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+            <div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;">
+              <h2 style="font-size: clamp(1.65rem, 3.8vw, 2.2rem); font-weight: 800; margin: 0; letter-spacing: -0.02em;">
+                ${esc(card.word)}
+              </h2>
+              ${card.phonetic ? `<span class="word-phonetic">${esc(card.phonetic)}</span>` : ""}
+            </div>
+            <button type="button" class="speak-btn" data-speak-text="${esc(card.word)}">🔊 單字發音</button>
+          </div>
+
+          <div class="fc-def-row">
+            <span class="fc-pos-pill">${esc(posText)}</span>
+            <p class="fc-zh-def">${esc(zhDefText)}</p>
+          </div>
+
+          <div class="fc-meta-grid">
+            <div class="fc-meta-box">
+              <div class="fc-meta-label">詞性變化家族 (Word Family)</div>
+              <div class="fc-meta-val">${esc(card.family || `${card.word} (${posText})`)}</div>
+            </div>
+            <div class="fc-meta-box">
+              <div class="fc-meta-label">多益常考同義換字 (Synonyms)</div>
+              <div class="fc-meta-val">${esc(card.synonyms || card.nuance?.rival || "—")}</div>
+            </div>
+          </div>
+
+          ${
+            card.scenario?.sentence
+              ? `
+              <div class="fc-example-box">
+                <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;">
+                  <p style="margin: 0 0 6px 0; font-weight: 700; font-size: 0.98rem; line-height: 1.5;">
+                    ${renderHighlightedSentence(card.scenario.sentence, card.scenario.highlight)}
+                  </p>
+                  <button
+                    type="button"
+                    class="speak-btn"
+                    style="padding: 4px 10px; font-size: 0.76rem; flex-shrink: 0;"
+                    data-speak-text="${esc(card.scenario.sentence)}"
+                  >
+                    🔊 例句
+                  </button>
+                </div>
+                <p style="margin: 0; font-size: 0.86rem; color: var(--ink-secondary);">
+                  ${esc(card.scenario.translation || "")}
+                </p>
+              </div>
+            `
+              : ""
+          }
+
+          <div style="display: flex; gap: 7px; flex-wrap: wrap;">
+            ${(card.chunks || [])
+              .map(
+                (ch) => `
+                <button
+                  type="button"
+                  class="icon-btn"
+                  style="height: auto; padding: 5px 10px; font-size: 0.8rem;"
+                  data-speak-text="${esc(ch.en)}"
+                >
+                  🔊 <strong>${esc(ch.en)}</strong> <span style="color: var(--ink-muted);">${esc(ch.zh)}</span>
+                </button>`
+              )
+              .join("")}
+          </div>
+
+          <div style="padding: 10px 13px; border-radius: var(--radius-sm); background: var(--brand-soft); font-size: 0.85rem; color: var(--ink-primary);">
+            <strong>⚡ 語感畫面秒記：</strong>${esc(card.mentalImage)}
+          </div>
+        </div>
+
+        <div class="fc-flip-hint" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+          <span>點擊卡片空白處翻回正面 ↺</span>
+          <button type="button" class="icon-btn" style="height: 28px; font-size: 0.76rem;" data-jump-vibe="${esc(card.id)}">
+            ⚡ 去情境盲測考這張 →
+          </button>
+        </div>
+      `;
+    }
+
+    mount.innerHTML = `
+      ${toolbarHtml}
+
+      <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.8rem; color: var(--ink-secondary); margin-bottom: 6px;">
+        <span>第 <strong style="font-family: var(--font-mono);">${ui.fc.index + 1}</strong> / <strong style="font-family: var(--font-mono);">${total}</strong> 張字卡</span>
+        <span>${
+          !srs
+            ? "狀態：尚未標記"
+            : srs.level === "mastered"
+            ? "狀態：⭕ 已記熟（排入長期複習）"
+            : "狀態：🌱 複習強化中"
+        }</span>
+      </div>
+      <div class="flashcard-progress-track">
+        <div class="flashcard-progress-fill" style="width: ${progressPct}%;"></div>
+      </div>
+
+      <div class="fc-stage-wrapper">
+        <article
+          class="fc-card ${ui.fc.flipped ? "flipped" : ""}"
+          id="fc-interactive-card"
+          aria-label="點擊翻面單字卡"
+        >
+          <div class="card-topbar" style="margin-bottom: 6px;">
+            <div class="tag-group">
+              <span class="fc-level-pill ${lvClass}">TOEIC ${esc(lv)}+</span>
+              <span class="scene-tag">${esc(getSceneMeta(card.scene).short)}</span>
+              ${card.isCustom ? `<span class="tone-badge tone-dynamic">✨ AI 擴充</span>` : ""}
+            </div>
+            <button
+              type="button"
+              class="icon-btn bookmark-star ${isStarred ? "saved" : ""}"
+              data-toggle-star="${esc(card.id)}"
+            >
+              ${isStarred ? "★ 已收藏" : "☆ 收藏"}
+            </button>
+          </div>
+
+          ${cardInnerHtml}
+        </article>
+      </div>
+
+      <div class="fc-actions-bar">
+        <button type="button" class="secondary-btn" id="btn-fc-prev" title="快捷鍵：←">
+          ← 上一張
+        </button>
+        <button type="button" class="fc-btn-unfamiliar" id="btn-fc-unfamiliar" title="快捷鍵：1（自動排入 SRS 近期複習）">
+          ❌ 還不熟（稍後再刷）
+        </button>
+        <button type="button" class="fc-btn-familiar" id="btn-fc-familiar" title="快捷鍵：2（標為已熟記並換下一張）">
+          ⭕ 記熟了！（下一張）
+        </button>
+        <button type="button" class="secondary-btn" id="btn-fc-next" title="快捷鍵：→">
+          下一張 →
+        </button>
+      </div>
+      <p style="text-align: center; font-size: 0.75rem; color: var(--ink-muted); margin: 10px 0 0 0;">
+        支援手機左右滑動切卡 ｜ 電腦快捷鍵：空白鍵翻面・左右方向鍵切卡・數字 1 還不熟・數字 2 記熟了
+      </p>
+    `;
+  }
+
   // ==================== VIEW 2: 語塊順口練 (Chunk Flow) ====================
   function pickNextChunkCard(prevId) {
     const all = getAllCards().filter((c) => c.chunkQuiz && Array.isArray(c.chunkQuiz.options));
@@ -1025,6 +1503,9 @@
     const q = ui.atlasSearch.trim().toLowerCase();
     return getAllCards().filter((card) => {
       if (ui.atlasScene !== "all" && card.scene !== ui.atlasScene) return false;
+      if (ui.atlasLevelFilter !== "all" && String(card.level || "750") !== ui.atlasLevelFilter) {
+        return false;
+      }
 
       const srs = state.srs[card.id];
       if (ui.atlasStatusFilter === "starred" && !state.starred[card.id]) return false;
@@ -1036,6 +1517,10 @@
       if (!q) return true;
       const haystack = [
         card.word,
+        card.pos || "",
+        card.zhDef || "",
+        card.family || "",
+        card.synonyms || "",
         card.coreFeel,
         card.mentalImage,
         ...(card.hotspots || []),
@@ -1531,6 +2016,64 @@
     });
   }
 
+  function normalizeDualAiCard(item, idx) {
+    if (!item || !item.word) return null;
+    const validScenes = new Set(["negotiation", "email", "crisis", "finance", "travel", "project"]);
+    const validPols = new Set(["positive", "caution", "tactful", "dynamic"]);
+    const validLevels = new Set(["600", "750", "860"]);
+    const lv = String(item.level || "750").replace(/\D/g, "");
+    const cleanWord = String(item.word).trim();
+
+    return {
+      id: `v_ai_${Date.now()}_${idx}_${Math.floor(Math.random() * 1000)}`,
+      isCustom: true,
+      word: cleanWord,
+      phonetic: String(item.phonetic || ""),
+      pos: String(item.pos || "v. / n."),
+      zhDef: String(item.zhDef || item.coreFeel || "多益核心詞彙"),
+      level: validLevels.has(lv) ? lv : "750",
+      family: String(item.family || cleanWord),
+      synonyms: String(item.synonyms || item.nuance?.rival || ""),
+      scene: validScenes.has(item.scene) ? item.scene : "email",
+      polarity: validPols.has(item.polarity) ? item.polarity : "dynamic",
+      formality: clamp(item.formality ?? 74, 5, 95),
+      firmness: clamp(item.firmness ?? 54, 5, 95),
+      coreFeel: String(item.coreFeel || item.zhDef || "核心職場語感"),
+      mentalImage: String(item.mentalImage || item.coreFeel || ""),
+      hotspots: Array.isArray(item.hotspots) ? item.hotspots.slice(0, 3) : ["商務實戰"],
+      scenario: {
+        contextTag: item.scenario?.contextTag || "職場實戰",
+        sentence: item.scenario?.sentence || cleanWord,
+        highlight: item.scenario?.highlight || cleanWord,
+        translation: item.scenario?.translation || "",
+        vibeQuestion: item.scenario?.vibeQuestion || "讀完這句話，當下的真實處境與訊息是什麼？",
+        vibeOptions:
+          Array.isArray(item.scenario?.vibeOptions) && item.scenario.vibeOptions.length >= 2
+            ? item.scenario.vibeOptions.slice(0, 4)
+            : ["正面推進合作與權益", "嚴詞拒絕要求", "單純系統故障通知", "取消原先所有計畫"],
+        vibeAnswer: Number(item.scenario?.vibeAnswer || 0),
+        vibeWhy: item.scenario?.vibeWhy || ""
+      },
+      chunks:
+        Array.isArray(item.chunks) && item.chunks.length
+          ? item.chunks.slice(0, 3)
+          : [{ en: cleanWord, zh: String(item.zhDef || item.coreFeel || "") }],
+      chunkQuiz:
+        item.chunkQuiz && Array.isArray(item.chunkQuiz.options)
+          ? {
+              sentenceWithBlank: item.chunkQuiz.sentenceWithBlank || `Let's ________ right away.`,
+              options: item.chunkQuiz.options.slice(0, 4),
+              answer: Number(item.chunkQuiz.answer || 0),
+              note: item.chunkQuiz.note || ""
+            }
+          : null,
+      nuance: {
+        rival: item.nuance?.rival || "近似字",
+        diff: item.nuance?.diff || ""
+      }
+    };
+  }
+
   function renderCoachView() {
     document.querySelectorAll("[data-coach-tab]").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-coach-tab") === ui.coachTab);
@@ -1541,7 +2084,99 @@
 
     const hasKey = Boolean(getApiKey());
 
-    if (ui.coachTab === "nuance") {
+    if (ui.coachTab === "expand") {
+      const all = getAllCards();
+      const builtInCount = (window.VIBE_CARDS || []).length;
+      const customCount = state.customCards.length;
+
+      const recentPackHtml =
+        ui.lastExpandedPack && ui.lastExpandedPack.length
+          ? `
+            <div class="paper-card" style="margin-top: 18px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px;">
+                <h3 style="font-size: 1.05rem; font-weight: 800; margin: 0;">
+                  🎉 剛擴充進字庫的 ${ui.lastExpandedPack.length} 張雙模新單字：
+                </h3>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                  <button type="button" class="secondary-btn" id="btn-study-pack-fc">
+                    🗂️ 去「經典字卡」刷這批新字
+                  </button>
+                  <button type="button" class="primary-btn" data-jump-vibe="${esc(ui.lastExpandedPack[0].id)}">
+                    ⚡ 去「情境盲測」考這批新字
+                  </button>
+                </div>
+              </div>
+              <div class="deck-grid">
+                ${ui.lastExpandedPack
+                  .map(
+                    (c) => `
+                    <button type="button" class="deck-card" data-open-word-modal="${esc(c.id)}">
+                      <div class="deck-card-top">
+                        <span class="deck-word">${esc(c.word)}</span>
+                        <span class="fc-pos-pill">${esc(c.pos || "")}</span>
+                      </div>
+                      <div style="font-weight: 700; font-size: 0.88rem;">${esc(c.zhDef || "")}</div>
+                      <div class="deck-feel">⚡ ${esc(c.coreFeel)}</div>
+                    </button>`
+                  )
+                  .join("")}
+              </div>
+            </div>
+          `
+          : "";
+
+      mount.innerHTML = `
+        <div class="paper-card">
+          <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
+            <h2 style="font-size: 1.22rem; font-weight: 800; margin: 0;">
+              🚀 AI 無限自動擴充多益新單字包
+            </h2>
+            <span style="font-size: 0.8rem; font-weight: 700; color: var(--brand-ink);">
+              目前總字庫：${all.length} 字（內建 ${builtInCount} + 已擴充 ${customCount}）
+            </span>
+          </div>
+
+          <p style="font-size: 0.9rem; color: var(--ink-secondary); margin: 0 0 18px 0;">
+            不用自己想單字！選好你想衝刺的多益分數級距與情境，AI 會<strong>自動比對並避開你字庫裡已有的 ${all.length} 個單字</strong>，一次幫你補進 <strong>5 張全新雙模單字卡</strong>（同時包含「傳統詞性、標準中譯、詞性家族、同義換字」與「老外腦中畫面、2D 座標、順口語塊」），永久存入本機！
+          </p>
+
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 16px;">
+            <div class="form-field" style="margin-bottom: 0;">
+              <label class="form-label" for="select-expand-level">目標多益分數級距</label>
+              <select id="select-expand-level" class="text-input">
+                <option value="auto">🎯 智慧適性推薦（優先補強弱點與高頻核心）</option>
+                <option value="600">🟢 600+ 基礎核心必背字</option>
+                <option value="750">🔵 750+ 商務實戰主力字</option>
+                <option value="860">🟡 860+ 金色證書高分殺手字</option>
+              </select>
+            </div>
+
+            <div class="form-field" style="margin-bottom: 0;">
+              <label class="form-label" for="select-expand-scene">指定職場與生活情境</label>
+              <select id="select-expand-scene" class="text-input">
+                <option value="all">全部六大情境均衡出字</option>
+                ${(window.VIBE_SCENES || [])
+                  .map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`)
+                  .join("")}
+              </select>
+            </div>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+            <button type="button" class="primary-btn" id="btn-ai-expand-pack">
+              🚀 一鍵自動擴充 +5 張全新多益單字
+            </button>
+            <span style="font-size: 0.8rem; color: var(--ink-muted);">
+              ${hasKey ? "🟢 已連結個人 Gemini API Key，可無限免費擴充" : "⚪ 點擊後貼上免費 Gemini API Key 即可無限擴充字庫"}
+            </span>
+          </div>
+
+          <div id="expand-pack-status" style="font-size: 0.85rem; color: var(--ink-secondary); margin-top: 12px;"></div>
+        </div>
+
+        ${recentPackHtml}
+      `;
+    } else if (ui.coachTab === "nuance") {
       const allBattles = [...state.customNuances, ...(window.NUANCE_PRESETS || [])];
       mount.innerHTML = `
         <div class="paper-card" style="margin-bottom: 20px;">
@@ -1613,16 +2248,16 @@
         ui.offlineMatches === null
           ? ""
           : ui.offlineMatches.length === 0
-          ? `<p style="font-size: 0.86rem; color: var(--ink-secondary); margin-top: 12px;">這段文字中未偵測到內建的 60 張核心字。你可以直接點「✨ AI 生成全新語感全息卡」把這段裡的新單字做成專屬卡片！</p>`
+          ? `<p style="font-size: 0.86rem; color: var(--ink-secondary); margin-top: 12px;">這段文字中未偵測到目前字庫中的單字。你可以直接點「✨ AI 生成全新雙模單字卡」把這段裡的新單字做成專屬卡片！</p>`
           : `
             <div style="margin-top: 16px;">
-              <p class="section-micro-title">文中抓出 ${ui.offlineMatches.length} 個核心語感字（點擊即開全息卡）：</p>
+              <p class="section-micro-title">文中抓出 ${ui.offlineMatches.length} 個核心單字（點擊即開完整字卡）：</p>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                 ${ui.offlineMatches
                   .map(
                     (c) => `
                     <button type="button" class="speak-btn" data-open-word-modal="${esc(c.id)}">
-                      ${esc(c.word)} — ${esc(c.coreFeel)}
+                      ${esc(c.word)} (${esc(c.pos || "")}) — ${esc(c.zhDef || c.coreFeel)}
                     </button>`
                   )
                   .join("")}
@@ -1633,10 +2268,10 @@
       mount.innerHTML = `
         <div class="paper-card" style="margin-bottom: 20px;">
           <h2 style="font-size: 1.15rem; font-weight: 800; margin: 0 0 8px 0;">
-            貼上文章抓字 ＆ AI 全息語感造卡工廠
+            指定單字／貼上文章抓字 ＆ AI 雙模造卡工廠
           </h2>
           <p style="font-size: 0.88rem; color: var(--ink-secondary); margin: 0 0 14px 0;">
-            可以輸入<strong>單一單字／片語</strong>（如 <code>bottleneck</code>、<code>touch base</code>），或直接貼上<strong>整封英文 Email／多益閱讀短文</strong>。生成後的卡片會自動加入「情境盲測、語塊順口練、2D 座標圖與 SRS 記憶曲線」！
+            輸入<strong>任何你想背的特定單字／片語</strong>（如 <code>touch base</code>、<code>turnover</code>），或直接貼上<strong>整封英文 Email／多益閱讀短文</strong>。生成的卡片同時支援「經典翻面字卡」與「情境盲測／2D 座標／SRS」！
           </p>
 
           <div class="form-field">
@@ -1649,10 +2284,10 @@
 
           <div style="display: flex; gap: 10px; flex-wrap: wrap;">
             <button type="button" class="primary-btn" id="btn-ai-build-cards">
-              ✨ AI 生成全新語感全息卡
+              ✨ AI 生成雙模單字卡
             </button>
             <button type="button" class="secondary-btn" id="btn-offline-scan-text">
-              🔍 離線掃描文中內建核心字（免金鑰）
+              🔍 離線掃描文中已有核心字（免金鑰・掃描 ${getAllCards().length} 字庫）
             </button>
           </div>
 
@@ -1662,29 +2297,157 @@
 
         <details class="paper-card">
           <summary style="font-weight: 800; cursor: pointer; font-size: 1rem;">
-            ✍️ 免金鑰手動自建一張語感卡（選用）
+            ✍️ 免金鑰手動自建一張單字卡（選用）
           </summary>
           <div style="margin-top: 16px;">
-            <div class="form-field">
-              <label class="form-label" for="manual-word">英文單字或語塊</label>
-              <input type="text" id="manual-word" class="text-input" placeholder="例如：ballpark figure" />
+            <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 10px;">
+              <div class="form-field">
+                <label class="form-label" for="manual-word">英文單字或片語</label>
+                <input type="text" id="manual-word" class="text-input" placeholder="例如：ballpark figure" />
+              </div>
+              <div class="form-field">
+                <label class="form-label" for="manual-pos">詞性（傳統字卡用）</label>
+                <input type="text" id="manual-pos" class="text-input" placeholder="例如：n. / v." />
+              </div>
             </div>
             <div class="form-field">
-              <label class="form-label" for="manual-feel">一句話核心氣場（別寫詞性！）</label>
-              <input type="text" id="manual-feel" class="text-input" placeholder="例如：心裡先抓個大概的粗估數字" />
+              <label class="form-label" for="manual-feel">中文解釋 ／ 一句話核心氣場</label>
+              <input type="text" id="manual-feel" class="text-input" placeholder="例如：概略估計數字；心裡先抓個大概的範圍" />
             </div>
             <div class="form-field">
-              <label class="form-label" for="manual-image">腦中畫面描述</label>
+              <label class="form-label" for="manual-image">腦中畫面或詞性家族補充</label>
               <textarea id="manual-image" class="text-area" style="min-height: 70px;" placeholder="例如：球賽現場一眼望去猜有幾萬人——開會還沒細算成本前，先給老闆一個八九不離十的大概範圍。"></textarea>
             </div>
             <div class="form-field">
               <label class="form-label" for="manual-sentence">真實例句</label>
               <input type="text" id="manual-sentence" class="text-input" placeholder="例如：Can you give me a ballpark figure for the booth design?" />
             </div>
-            <button type="button" class="primary-btn" id="btn-save-manual-card">儲存自建語感卡</button>
+            <button type="button" class="primary-btn" id="btn-save-manual-card">儲存自建單字卡</button>
           </div>
         </details>
       `;
+    }
+  }
+
+  async function handleAiAutoExpandPack() {
+    const key = getApiKey();
+    if (!key) {
+      openSettingsModal();
+      showToast("請先在設定貼上免費 Gemini API Key 即可無限擴充字庫！");
+      return;
+    }
+
+    const levelChoice = document.getElementById("select-expand-level")?.value || "auto";
+    const sceneChoice = document.getElementById("select-expand-scene")?.value || "all";
+    const statusEl = document.getElementById("expand-pack-status");
+    const btn = document.getElementById("btn-ai-expand-pack");
+
+    const allCards = getAllCards();
+    const existingSet = new Set(allCards.map((c) => c.word.toLowerCase().trim()));
+    const existingListStr = allCards.map((c) => c.word).join(", ");
+
+    // Determine target level & weak scene hint if auto
+    let levelDesc = "多益 700–900 分高頻核心商務與職場實戰單字";
+    if (levelChoice === "600") levelDesc = "多益 550–650 分最基礎必背的高頻實用核心單字（level 請填 \"600\"）";
+    else if (levelChoice === "750") levelDesc = "多益 700–820 分商務信件、會議與差旅主力單字（level 請填 \"750\"）";
+    else if (levelChoice === "860") levelDesc = "多益 860–990 分金色證書必考進階關鍵單字與高分同義換字（level 請填 \"860\"）";
+
+    let sceneDesc = "請平均分布在 negotiation, email, crisis, finance, travel, project 六大情境";
+    if (sceneChoice !== "all") {
+      const sm = getSceneMeta(sceneChoice);
+      sceneDesc = `請全部聚焦於「${sm.name}（scene 填 "${sceneChoice}"）」相關的多益高頻字`;
+    }
+
+    if (btn) btn.disabled = true;
+    if (statusEl) {
+      statusEl.textContent = `⏳ AI 正在避開你現有的 ${allCards.length} 個單字，精選 5 個全新多益核心字並生成雙模字卡...`;
+    }
+
+    const prompt = `你是一位頂尖台灣多益詞彙與語感教練。請為學習者精選 **5 個全新的多益高頻核心英文單字**（製作「傳統字典字卡 + 母語語感全息卡」雙模合一資料）。
+目標難度：${levelDesc}
+目標情境：${sceneDesc}
+
+【絕對禁止重複清單】：以下單字已經在學習者的字庫裡了，請**絕對不要**再出這清單裡的任何字：
+${existingListStr}
+
+全部中文請用自然道地的台灣繁體中文。請嚴格只輸出 JSON 陣列（共 5 個物件），每個物件欄位如下：
+[
+  {
+    "word": "英文單字原形",
+    "phonetic": "/IPA音標/",
+    "pos": "傳統字卡詞性（如 v. / n. / adj. / adv.）",
+    "zhDef": "傳統字卡精準中文解釋（可含1-2個常見多益字義）",
+    "level": "600 或 750 或 860",
+    "family": "詞性變化家族（例如：applicant (n.) 應徵者；application (n.) 申請書）",
+    "synonyms": "2至3個多益閱讀常考英文同義換字",
+    "scene": "negotiation, email, crisis, finance, travel, project 六選一",
+    "polarity": "positive, caution, tactful, dynamic 四選一",
+    "formality": 0到100整數,
+    "firmness": 0到100整數,
+    "coreFeel": "14字內不用文法術語的一句話核心畫面氣場",
+    "mentalImage": "45到80字生動描繪老外講這字時腦中的真實畫面與多益考點提醒",
+    "hotspots": ["常出沒場合1", "場合2", "場合3"],
+    "scenario": {
+      "contextTag": "例如：人資公告 / 採購信件",
+      "sentence": "包含該字的自然多益職場英文例句",
+      "highlight": "句子裡該字或片語的精確片段",
+      "translation": "自然台灣中文整句翻譯",
+      "vibeQuestion": "讀完這句話，當下的真實處境與訊息是什麼？",
+      "vibeOptions": ["正確情境理解", "誘答情境1", "誘答情境2", "誘答情境3"],
+      "vibeAnswer": 0,
+      "vibeWhy": "一句話點破句中線索"
+    },
+    "chunks": [
+      { "en": "最順口英文搭配語塊1", "zh": "中文意思" },
+      { "en": "順口語塊2", "zh": "中文意思" },
+      { "en": "順口語塊3", "zh": "中文意思" }
+    ],
+    "chunkQuiz": {
+      "sentenceWithBlank": "一句留有 ________ 空格的英文句子",
+      "options": ["道地母語搭檔(正解)", "中式直譯或易混淆陷阱1", "陷阱2", "陷阱3"],
+      "answer": 0,
+      "note": "一句話說明為什麼這樣搭最道地"
+    },
+    "nuance": {
+      "rival": "最常搞混的近似字",
+      "diff": "兩句話講清楚微差"
+    }
+  }
+]`;
+
+    try {
+      const res = await callGeminiWithFallback(key, state.settings.model, {
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.65 }
+      });
+      const rawText = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const parsed = extractJsonBlock(rawText);
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+
+      const added = [];
+      list.forEach((item, idx) => {
+        const card = normalizeDualAiCard(item, idx);
+        if (!card) return;
+        const keyLower = card.word.toLowerCase();
+        if (existingSet.has(keyLower)) return;
+        existingSet.add(keyLower);
+        state.customCards.unshift(card);
+        added.push(card);
+      });
+
+      if (!added.length) {
+        throw new Error("本次生成的單字剛好與現有字庫重疊，請再點一次擴充！");
+      }
+
+      ui.lastExpandedPack = added;
+      saveState();
+      updateGlobalStats();
+      renderCoachView();
+      showToast(`🎉 成功擴充 ${added.length} 張全新多益單字！總字庫達 ${getAllCards().length} 字`);
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `❌ 擴充失敗：${err.message}`;
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -1779,7 +2542,7 @@
     const key = getApiKey();
     if (!key) {
       openSettingsModal();
-      showToast("貼上免費 Gemini API Key 即可一鍵生成全新語感卡");
+      showToast("貼上免費 Gemini API Key 即可一鍵生成全新雙模單字卡");
       return;
     }
 
@@ -1788,31 +2551,35 @@
     const isLongParagraph = rawInput.split(/\s+/).length > 8;
     if (statusEl) {
       statusEl.textContent = isLongParagraph
-        ? "⏳ 正在從文章中挑選最高價值的多益核心字並打造全息語感卡..."
-        : `⏳ 正在為「${rawInput}」打造全息語感卡、2D 語氣座標與順口語塊...`;
+        ? "⏳ 正在從文章中挑選最高價值的多益核心字並打造雙模單字卡..."
+        : `⏳ 正在為「${rawInput}」打造雙模單字卡（含傳統詞性家族＋語感畫面座標）...`;
     }
 
-    const prompt = `你是一位提倡「靠語感畫面、零詞性死背」的台灣多益英語教練。
+    const prompt = `你是一位頂尖台灣多益英語教練。
 使用者輸入內容：
 """
 ${rawInput.slice(0, 2200)}
 """
 ${
   isLongParagraph
-    ? "請從上方英文內容中挑選出 2 到 3 個最值得學的多益商務／生活高價值單字或核心片語，做成語感全息卡陣列。"
-    : "請針對使用者輸入的單字或片語，製作 1 張完整的語感全息卡（放入陣列中）。"
+    ? "請從上方英文內容中挑選出 2 到 3 個最值得學的多益商務／生活高價值單字或核心片語，做成雙模單字卡陣列。"
+    : "請針對使用者輸入的單字或片語，製作 1 張完整的雙模單字卡（放入陣列中）。"
 }
-嚴格禁止出現任何詞性術語（如 v., n., adj., 及物動詞、副詞等），全部使用台灣繁體中文自然口吻。
-請嚴格只回傳 JSON 陣列（Array of Objects），每個物件格式如下：
+全部中文請使用台灣繁體中文自然口吻。請嚴格只回傳 JSON 陣列（Array of Objects），每個物件格式如下：
 [
   {
     "word": "英文單字原形或核心片語",
-    "phonetic": "/KK或IPA音標/",
+    "phonetic": "/IPA音標/",
+    "pos": "詞性（如 v. / n. / adj. / phr.）",
+    "zhDef": "傳統字卡標準中文解釋",
+    "level": "600 或 750 或 860",
+    "family": "詞性變化家族",
+    "synonyms": "2-3個英文同義字",
     "scene": "請從 negotiation, email, crisis, finance, travel, project 六選一",
     "polarity": "請從 positive, caution, tactful, dynamic 四選一",
-    "formality": 0到100整數(口語0-正式100),
-    "firmness": 0到100整數(委婉0-強硬100),
-    "coreFeel": "12字內超有畫面的一句核心氣場",
+    "formality": 0到100整數,
+    "firmness": 0到100整數,
+    "coreFeel": "12字內不用文法術語的一句話核心氣場",
     "mentalImage": "40到80字生動描繪老外講這字時腦中的真實畫面",
     "hotspots": ["常出現場合1", "場合2", "場合3"],
     "scenario": {
@@ -1852,67 +2619,22 @@ ${
       const parsed = extractJsonBlock(rawText);
       const list = Array.isArray(parsed) ? parsed : [parsed];
 
-      const validScenes = new Set(["negotiation", "email", "crisis", "finance", "travel", "project"]);
-      const validPols = new Set(["positive", "caution", "tactful", "dynamic"]);
       const added = [];
-
       list.forEach((item, idx) => {
-        if (!item || !item.word) return;
-        const card = {
-          id: `v_ai_${Date.now()}_${idx}`,
-          isCustom: true,
-          word: String(item.word).trim(),
-          phonetic: String(item.phonetic || ""),
-          scene: validScenes.has(item.scene) ? item.scene : "email",
-          polarity: validPols.has(item.polarity) ? item.polarity : "dynamic",
-          formality: clamp(item.formality ?? 70, 5, 95),
-          firmness: clamp(item.firmness ?? 50, 5, 95),
-          coreFeel: String(item.coreFeel || "核心職場語感"),
-          mentalImage: String(item.mentalImage || ""),
-          hotspots: Array.isArray(item.hotspots) ? item.hotspots.slice(0, 3) : ["職場溝通"],
-          scenario: {
-            contextTag: item.scenario?.contextTag || "商務實戰",
-            sentence: item.scenario?.sentence || String(item.word),
-            highlight: item.scenario?.highlight || String(item.word),
-            translation: item.scenario?.translation || "",
-            vibeQuestion: item.scenario?.vibeQuestion || "這句話傳達的真實處境是什麼？",
-            vibeOptions:
-              Array.isArray(item.scenario?.vibeOptions) && item.scenario.vibeOptions.length >= 2
-                ? item.scenario.vibeOptions.slice(0, 4)
-                : ["正面推進合作", "嚴詞拒絕要求", "單純系統通知", "取消原先計畫"],
-            vibeAnswer: Number(item.scenario?.vibeAnswer || 0),
-            vibeWhy: item.scenario?.vibeWhy || ""
-          },
-          chunks:
-            Array.isArray(item.chunks) && item.chunks.length
-              ? item.chunks.slice(0, 3)
-              : [{ en: String(item.word), zh: String(item.coreFeel || "") }],
-          chunkQuiz:
-            item.chunkQuiz && Array.isArray(item.chunkQuiz.options)
-              ? {
-                  sentenceWithBlank: item.chunkQuiz.sentenceWithBlank || `Let's ________ right away.`,
-                  options: item.chunkQuiz.options.slice(0, 4),
-                  answer: Number(item.chunkQuiz.answer || 0),
-                  note: item.chunkQuiz.note || ""
-                }
-              : null,
-          nuance: {
-            rival: item.nuance?.rival || "近似表達",
-            diff: item.nuance?.diff || ""
-          }
-        };
+        const card = normalizeDualAiCard(item, idx);
+        if (!card) return;
         state.customCards.unshift(card);
         added.push(card);
       });
 
-      if (!added.length) throw new Error("未能生成有效的語感卡內容");
+      if (!added.length) throw new Error("未能生成有效的單字卡內容");
       saveState();
       updateGlobalStats();
       if (statusEl) {
         statusEl.innerHTML = `✅ 成功打造 <strong>${added.map((c) => esc(c.word)).join("、")}</strong> 並永久存入字庫！`;
       }
       openWordModal(added[0].id);
-      showToast(`已新增 ${added.length} 張 AI 全息語感卡！`);
+      showToast(`已新增 ${added.length} 張雙模單字卡！`);
     } catch (err) {
       if (statusEl) statusEl.textContent = `❌ 生成失敗：${err.message}`;
     } finally {
@@ -1922,12 +2644,13 @@ ${
 
   function handleSaveManualCard() {
     const word = (document.getElementById("manual-word")?.value || "").trim();
+    const pos = (document.getElementById("manual-pos")?.value || "核心詞").trim();
     const feel = (document.getElementById("manual-feel")?.value || "").trim();
     const image = (document.getElementById("manual-image")?.value || "").trim();
     const sentence = (document.getElementById("manual-sentence")?.value || "").trim();
 
     if (!word || !feel) {
-      showToast("請至少填寫「英文單字」與「一句話核心氣場」");
+      showToast("請至少填寫「英文單字」與「中文解釋／核心氣場」");
       return;
     }
 
@@ -1936,19 +2659,24 @@ ${
       isCustom: true,
       word,
       phonetic: "",
+      pos: pos || "核心詞",
+      zhDef: feel,
+      level: "750",
+      family: word,
+      synonyms: "",
       scene: "email",
       polarity: "dynamic",
       formality: 65,
       firmness: 50,
       coreFeel: feel,
       mentalImage: image || feel,
-      hotspots: ["自建重點語感"],
+      hotspots: ["自建重點單字"],
       scenario: {
         contextTag: "自建語境",
         sentence: sentence || `Let's use ${word} naturally in our next conversation.`,
         highlight: word,
         translation: "",
-        vibeQuestion: `在這句話裡，「${word}」帶出的核心感覺是什麼？`,
+        vibeQuestion: `在這句話裡，「${word}」帶出的核心意思是什麼？`,
         vibeOptions: [
           feel,
           "完全相反的強硬拒絕通知",
@@ -1956,7 +2684,7 @@ ${
           "與主題無關的例行報帳錯誤"
         ],
         vibeAnswer: 0,
-        vibeWhy: `記住核心畫面：${feel}`
+        vibeWhy: `記住核心意思：${feel}`
       },
       chunks: [{ en: word, zh: feel }],
       chunkQuiz: null,
@@ -1968,7 +2696,7 @@ ${
     updateGlobalStats();
     renderCoachView();
     openWordModal(newCard.id);
-    showToast(`已儲存自建語感卡「${word}」！`);
+    showToast(`已儲存自建單字卡「${word}」！`);
   }
 
   // ==================== Modals: Word Detail & Settings ====================
@@ -1980,16 +2708,33 @@ ${
 
     const srs = state.srs[card.id];
     const srsBadge = srs
-      ? `記憶進度：${srs.level === "mastered" ? "已內化直覺" : "養成中"}（下次喚醒：${formatRelativeDue(
+      ? `記憶進度：${srs.level === "mastered" ? "已內化" : "養成中"}（下次：${formatRelativeDue(
           srs.dueAt
         )}）`
-      : "尚未進入記憶排程";
+      : "尚未排程";
+
+    const dictStrip =
+      card.pos || card.zhDef
+        ? `
+        <div class="fc-meta-grid" style="margin-bottom: 14px;">
+          <div class="fc-meta-box">
+            <div class="fc-meta-label">傳統詞性與解釋 · TOEIC ${esc(card.level || "750")}+</div>
+            <div class="fc-meta-val"><span class="fc-pos-pill" style="margin-right: 6px;">${esc(card.pos || "")}</span>${esc(card.zhDef || card.coreFeel)}</div>
+          </div>
+          <div class="fc-meta-box">
+            <div class="fc-meta-label">詞性家族 &amp; 同義換字</div>
+            <div class="fc-meta-val" style="font-size: 0.82rem;">${esc(card.family || "—")}${card.synonyms ? ` ｜ 同義：${esc(card.synonyms)}` : ""}</div>
+          </div>
+        </div>
+      `
+        : "";
 
     content.innerHTML = `
       <div class="modal-header">
         <span class="scene-tag">${esc(getSceneMeta(card.scene).name)} · ${esc(srsBadge)}</span>
         <button type="button" class="icon-btn" id="btn-close-word-modal">關閉</button>
       </div>
+      ${dictStrip}
       ${
         card.scenario?.sentence
           ? `
@@ -2005,9 +2750,12 @@ ${
           : ""
       }
       ${renderHologramSection(card, { noTopBorder: true, isModal: true, showSrsButtons: false })}
-      <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;">
+      <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; flex-wrap: wrap;">
+        <button type="button" class="secondary-btn" data-jump-flashcard="${esc(card.id)}">
+          🗂️ 在經典字卡打開
+        </button>
         <button type="button" class="primary-btn" data-jump-vibe="${esc(card.id)}">
-          直接去盲測這張 →
+          ⚡ 直接去盲測這張 →
         </button>
       </div>
     `;
@@ -2128,8 +2876,13 @@ ${
 
   // ==================== Navigation & View Router ====================
   function switchView(viewName) {
-    const valid = ["vibe", "chunks", "atlas", "srs", "coach"];
-    ui.view = valid.includes(viewName) ? viewName : "vibe";
+    const valid = ["vibe", "chunks", "flashcards", "atlas", "srs", "coach"];
+    const nextView = valid.includes(viewName) ? viewName : "vibe";
+    if (ui.view === "flashcards" && nextView !== "flashcards") {
+      ui.fc.autoplay = false;
+      stopFlashcardAutoplay();
+    }
+    ui.view = nextView;
 
     document.querySelectorAll(".view-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `view-${ui.view}`);
@@ -2146,9 +2899,35 @@ ${
     updateGlobalStats();
     if (ui.view === "vibe") renderVibeView();
     else if (ui.view === "chunks") renderChunksView();
+    else if (ui.view === "flashcards") renderFlashcardsView();
     else if (ui.view === "atlas") renderAtlasView();
     else if (ui.view === "srs") renderSrsView();
     else if (ui.view === "coach") renderCoachView();
+  }
+
+  function checkFlashcardSpelling() {
+    const card = getCurrentFlashcard();
+    if (!card) return;
+    const typed = (document.getElementById("input-fc-spell")?.value || ui.fc.spellInput || "")
+      .trim()
+      .toLowerCase();
+    ui.fc.spellInput = typed;
+    if (!typed) {
+      showToast("先輸入你想到的英文拼字");
+      return;
+    }
+    ui.fc.spellResult = typed === String(card.word).trim().toLowerCase() ? "ok" : "miss";
+    renderFlashcardsView();
+    if (ui.fc.spellResult === "ok") speakText(card.word);
+  }
+
+  function rateCurrentFlashcard(familiar) {
+    const card = getCurrentFlashcard();
+    if (!card) return;
+    recordSrsRating(card.id, familiar ? "good" : "again", familiar);
+    showToast(familiar ? "👍 標記熟悉，排到後面複習" : "🔁 標記不熟，會更快再出現");
+    stepFlashcard(1);
+    updateGlobalStats();
   }
 
   // ==================== Event Delegation ====================
@@ -2170,6 +2949,109 @@ ${
       if (homeLink) {
         e.preventDefault();
         switchView("vibe");
+        return;
+      }
+
+      // ---------- Classic Flashcards ----------
+      const fcLevelBtn = target.closest("[data-fc-level]");
+      if (fcLevelBtn) {
+        ui.fc.level = fcLevelBtn.getAttribute("data-fc-level");
+        rebuildFlashcardDeck(false);
+        renderFlashcardsView();
+        return;
+      }
+      if (target.closest("#btn-fc-reset-filters")) {
+        ui.fc.level = "all";
+        ui.fc.scene = "all";
+        rebuildFlashcardDeck(false);
+        renderFlashcardsView();
+        return;
+      }
+      if (target.closest("#btn-fc-shuffle")) {
+        rebuildFlashcardDeck(true);
+        renderFlashcardsView();
+        showToast("🔀 已洗牌");
+        return;
+      }
+      if (target.closest("#btn-fc-autoplay")) {
+        if (ui.fc.autoplay) {
+          stopFlashcardAutoplay();
+          renderFlashcardsView();
+          showToast("已停止通勤連播");
+        } else {
+          ui.fc.autoplay = true;
+          ui.fc.flipped = false;
+          renderFlashcardsView();
+          showToast("🎧 通勤連播開始：唸單字 → 翻面唸例句 → 下一張");
+          runAutoplayCycle();
+        }
+        return;
+      }
+      if (target.closest("#btn-fc-hint")) {
+        ui.fc.showHint = !ui.fc.showHint;
+        renderFlashcardsView();
+        return;
+      }
+      if (target.closest("#btn-fc-check-spell")) {
+        checkFlashcardSpelling();
+        return;
+      }
+      if (target.closest("#btn-fc-prev")) {
+        stepFlashcard(-1);
+        return;
+      }
+      if (target.closest("#btn-fc-next")) {
+        stepFlashcard(1);
+        return;
+      }
+      if (target.closest("#btn-fc-unfamiliar")) {
+        rateCurrentFlashcard(false);
+        return;
+      }
+      if (target.closest("#btn-fc-familiar")) {
+        rateCurrentFlashcard(true);
+        return;
+      }
+      const fcCardEl = target.closest("#fc-interactive-card");
+      if (
+        fcCardEl &&
+        !target.closest("button, input, select, textarea, a, [data-no-flip]")
+      ) {
+        ui.fc.flipped = !ui.fc.flipped;
+        renderFlashcardsView();
+        if (ui.fc.flipped) {
+          const card = getCurrentFlashcard();
+          if (card && ui.fc.frontMode !== "en-zh") speakText(card.word);
+        }
+        return;
+      }
+      if (target.closest("[data-jump-ai-expand]")) {
+        closeWordModal();
+        ui.coachTab = "expand";
+        switchView("coach");
+        return;
+      }
+      if (target.closest("#btn-ai-expand-pack")) {
+        handleAiAutoExpandPack();
+        return;
+      }
+      if (target.closest("#btn-study-pack-fc")) {
+        ui.fc.level = "custom";
+        ui.fc.scene = "all";
+        rebuildFlashcardDeck(false);
+        switchView("flashcards");
+        return;
+      }
+      const jumpFcBtn = target.closest("[data-jump-flashcard]");
+      if (jumpFcBtn) {
+        const cid = jumpFcBtn.getAttribute("data-jump-flashcard");
+        closeWordModal();
+        ui.fc.level = "all";
+        ui.fc.scene = "all";
+        rebuildFlashcardDeck(false);
+        const idx = ui.fc.deckIds.indexOf(cid);
+        ui.fc.index = idx >= 0 ? idx : 0;
+        switchView("flashcards");
         return;
       }
 
@@ -2493,12 +3375,35 @@ ${
         ui.atlasSearch = e.target.value;
         renderAtlasView();
       }
+      if (e.target && e.target.id === "input-fc-spell") {
+        ui.fc.spellInput = e.target.value;
+      }
     });
 
     document.addEventListener("change", (e) => {
       if (e.target && e.target.id === "select-atlas-filter") {
         ui.atlasStatusFilter = e.target.value;
         renderAtlasView();
+      }
+      if (e.target && e.target.id === "select-atlas-level") {
+        ui.atlasLevelFilter = e.target.value;
+        renderAtlasView();
+      }
+      if (e.target && e.target.id === "select-fc-scene") {
+        ui.fc.scene = e.target.value;
+        rebuildFlashcardDeck(false);
+        renderFlashcardsView();
+      }
+      if (e.target && e.target.id === "select-fc-front-mode") {
+        ui.fc.frontMode = e.target.value;
+        ui.fc.flipped = false;
+        ui.fc.spellInput = "";
+        ui.fc.spellResult = null;
+        renderFlashcardsView();
+        if (ui.fc.frontMode === "audio") {
+          const card = getCurrentFlashcard();
+          if (card) speakText(card.word);
+        }
       }
       if (e.target && e.target.id === "input-import-backup") {
         const file = e.target.files?.[0];
@@ -2509,11 +3414,33 @@ ${
 
     // Keyboard shortcuts for rapid desktop study
     document.addEventListener("keydown", (e) => {
+      if (e.target && e.target.id === "input-fc-spell" && e.key === "Enter") {
+        e.preventDefault();
+        checkFlashcardSpelling();
+        return;
+      }
       const tag = (e.target?.tagName || "").toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select") return;
       if (e.key === "Escape") {
         closeWordModal();
         closeSettingsModal();
+        return;
+      }
+      if (ui.view === "flashcards") {
+        if (document.querySelector(".modal-backdrop.open")) return;
+        if (e.code === "Space") {
+          e.preventDefault();
+          ui.fc.flipped = !ui.fc.flipped;
+          renderFlashcardsView();
+        } else if (e.key === "ArrowLeft") {
+          stepFlashcard(-1);
+        } else if (e.key === "ArrowRight") {
+          stepFlashcard(1);
+        } else if (e.key === "1") {
+          rateCurrentFlashcard(false);
+        } else if (e.key === "2") {
+          rateCurrentFlashcard(true);
+        }
         return;
       }
       if (ui.view === "vibe") {
@@ -2533,6 +3460,33 @@ ${
         }
       }
     });
+
+    // Mobile swipe for flashcards
+    let fcTouchX = null;
+    let fcTouchY = null;
+    document.addEventListener(
+      "touchstart",
+      (e) => {
+        if (ui.view !== "flashcards" || !e.target.closest?.("#fc-stage-mount")) return;
+        fcTouchX = e.touches[0].clientX;
+        fcTouchY = e.touches[0].clientY;
+      },
+      { passive: true }
+    );
+    document.addEventListener(
+      "touchend",
+      (e) => {
+        if (fcTouchX === null) return;
+        const dx = e.changedTouches[0].clientX - fcTouchX;
+        const dy = e.changedTouches[0].clientY - fcTouchY;
+        fcTouchX = null;
+        fcTouchY = null;
+        if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+          stepFlashcard(dx < 0 ? 1 : -1);
+        }
+      },
+      { passive: true }
+    );
 
     // PWA Install Prompt
     window.addEventListener("beforeinstallprompt", (e) => {

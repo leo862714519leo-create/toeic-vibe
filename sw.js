@@ -1,9 +1,10 @@
-const CACHE_NAME = "toeic-vibe-pwa-v1";
+const CACHE_NAME = "toeic-vibe-pwa-v2";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./data.js",
+  "./data_extra.js",
   "./app.js",
   "./manifest.webmanifest",
   "./icons/icon-192.png",
