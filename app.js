@@ -3347,6 +3347,29 @@ ${
         return;
       }
 
+      if (target.closest("#btn-force-update-pwa")) {
+        showToast("正在清除快取並更新到最新版...");
+        const clearTasks = [];
+        if ("serviceWorker" in navigator) {
+          clearTasks.push(
+            navigator.serviceWorker
+              .getRegistrations()
+              .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+          );
+        }
+        if ("caches" in window) {
+          clearTasks.push(
+            caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+          );
+        }
+        Promise.allSettled(clearTasks).finally(() => {
+          const cleanUrl = new URL(window.location.href);
+          cleanUrl.searchParams.set("v", String(Date.now()));
+          window.location.replace(cleanUrl.toString());
+        });
+        return;
+      }
+
       // PWA install button
       if (target.closest("#btn-install-pwa") && ui.deferredInstallPrompt) {
         ui.deferredInstallPrompt.prompt();
@@ -3497,6 +3520,8 @@ ${
     });
   }
 
+  const APP_BUILD = "20261216v3";
+
   // ==================== Initialize App ====================
   function init() {
     applyTheme(state.settings.theme);
@@ -3510,11 +3535,33 @@ ${
     renderActiveView();
 
     if ("serviceWorker" in navigator) {
-      window.addEventListener("load", () => {
-        navigator.serviceWorker.register("./sw.js").catch((err) => {
-          console.warn("Service Worker registration skipped:", err);
-        });
+      let reloadingForSw = false;
+      navigator.serviceWorker.addEventListener("message", (e) => {
+        if (
+          !reloadingForSw &&
+          e.data?.type === "TOEIC_VIBE_SW_READY" &&
+          e.data.build &&
+          e.data.build !== APP_BUILD
+        ) {
+          reloadingForSw = true;
+          window.location.reload();
+        }
       });
+
+      const registerSw = () => {
+        navigator.serviceWorker
+          .register("./sw.js", { updateViaCache: "none" })
+          .then((reg) => reg.update().catch(() => {}))
+          .catch((err) => {
+            console.warn("Service Worker registration skipped:", err);
+          });
+      };
+
+      if (document.readyState === "complete") {
+        registerSw();
+      } else {
+        window.addEventListener("load", registerSw);
+      }
     }
   }
 

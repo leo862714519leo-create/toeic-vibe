@@ -23,7 +23,7 @@
     href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=20261216v3" />
 </head>
 <body>
   <!-- ==================== Top Sticky Header ==================== -->
@@ -336,14 +336,18 @@
           匯入備份檔
           <input type="file" id="input-import-backup" accept="application/json,.json" style="display: none;" />
         </label>
+        <button type="button" class="secondary-btn" id="btn-force-update-pwa">🔄 強制檢查更新（清除快取）</button>
+      </div>
+      <div style="font-size: 0.75rem; color: var(--ink-secondary); margin-top: 12px;">
+        目前版本：v2.1（內建 180 字雙模字卡＋通勤連播＋AI 擴充包）
       </div>
     </div>
   </div>
 
   <div class="toast-banner" id="toast-banner" role="status" aria-live="polite"></div>
 
-  <script src="./data.js"></script>
-  <script src="./data_extra.js"></script>
-  <script src="./app.js"></script>
+  <script src="./data.js?v=20261216v3"></script>
+  <script src="./data_extra.js?v=20261216v3"></script>
+  <script src="./app.js?v=20261216v3"></script>
 </body>
 </html>
