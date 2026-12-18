@@ -59,6 +59,8 @@
       srs: {},
       starred: {},
       dailyLog: {},
+      packProgress: {},
+      lastPackId: null,
       settings: {
         theme: "light",
         accent: "en-US",
@@ -79,6 +81,9 @@
         srs: parsed.srs && typeof parsed.srs === "object" ? parsed.srs : {},
         starred: parsed.starred && typeof parsed.starred === "object" ? parsed.starred : {},
         dailyLog: parsed.dailyLog && typeof parsed.dailyLog === "object" ? parsed.dailyLog : {},
+        packProgress:
+          parsed.packProgress && typeof parsed.packProgress === "object" ? parsed.packProgress : {},
+        lastPackId: typeof parsed.lastPackId === "string" ? parsed.lastPackId : null,
         settings: mergedSettings
       };
     } catch (err) {
@@ -132,12 +137,14 @@
 
   // ==================== Ephemeral UI State ====================
   const ui = {
-    view: "vibe",
+    view: "packs",
     vibeScene: "all",
+    vibePackId: "all",
     vibeCurrentId: null,
     vibeOptionsShuffled: [], // [{ text, origIdx }]
     vibeChosenOrigIdx: null,
     vibePeeked: false,
+    vibeShowLifesaver: false,
 
     chunkMode: "collocation", // 'collocation' | 'ear'
     chunkCurrentId: null,
@@ -152,6 +159,7 @@
     atlasSelectedId: "v01",
 
     fc: {
+      packId: "all",
       level: "all",
       scene: "all",
       frontMode: "en-zh", // 'en-zh' | 'zh-en' | 'audio'
@@ -163,6 +171,28 @@
       spellResult: null,
       autoplay: false,
       autoplayTimer: null
+    },
+
+    packs: {
+      stageFilter: "all",
+      activePackId: null,
+      step: "list", // 'list' | 'cards' | 'quiz'
+      maskZh: false,
+      revealedIds: {},
+      listWalkActive: false,
+      listWalkTimer: null,
+      listWalkIdx: -1,
+      quiz: {
+        mode: "basic", // 'basic' | 'vibe'
+        packId: null,
+        questions: [],
+        index: 0,
+        chosenIdx: null,
+        showHint: false,
+        correctCount: 0,
+        wrongIds: [],
+        finished: false
+      }
     },
 
     srsSession: {
@@ -387,18 +417,112 @@
     });
   }
 
+  // ==================== Guided Packs Engine (10-Word Bite-Sized Units) ====================
+  function isCardKnown(cardId) {
+    const s = state.srs[cardId];
+    return Boolean(s && (s.level === "mastered" || (s.reps || 0) >= 1));
+  }
+
+  function shortZhGloss(zhDef) {
+    const raw = String(zhDef || "")
+      .replace(/\[[^\]]*\]/g, "")
+      .replace(/（[^）]*）/g, "")
+      .replace(/\([^)]*\)/g, "")
+      .trim();
+    const first = raw.split(/[；;、，,／/]/)[0].trim();
+    return (first || raw).slice(0, 7);
+  }
+
+  function getAllPacks() {
+    const cardMap = new Map(getAllCards().map((c) => [c.id, c]));
+    const builtIn = (window.VIBE_PACKS || []).map((p) => {
+      const cards = (p.cardIds || []).map((id) => cardMap.get(id)).filter(Boolean);
+      return Object.assign({}, p, {
+        labelNum: String(p.num).padStart(2, "0"),
+        cards,
+        isCustomPack: false
+      });
+    });
+
+    // Automatically group any user/AI custom cards into 10-word expansion packs (Pack 19+)
+    const customPacks = [];
+    if (state.customCards.length > 0) {
+      const orderedCustom = state.customCards.slice().reverse();
+      for (let i = 0; i < orderedCustom.length; i += 10) {
+        const chunk = orderedCustom.slice(i, i + 10);
+        const packIdx = Math.floor(i / 10) + 1;
+        const num = builtIn.length + packIdx;
+        customPacks.push({
+          id: `pack-custom-${packIdx}`,
+          num,
+          labelNum: String(num).padStart(2, "0"),
+          stageId: "stage-custom",
+          level: chunk[0]?.level || "750",
+          title: `我的 AI 擴充字包 #${packIdx}`,
+          desc: "由你透過 AI 擴充或自建加入的專屬單字包，一樣滿 10 字自動成一組。",
+          cardIds: chunk.map((c) => c.id),
+          cards: chunk,
+          isCustomPack: true
+        });
+      }
+    }
+
+    return [...builtIn, ...customPacks];
+  }
+
+  function getPackById(packId) {
+    if (!packId || packId === "all") return null;
+    return getAllPacks().find((p) => p.id === packId) || null;
+  }
+
+  function getPackStats(pack) {
+    const total = pack.cards.length;
+    const knownCount = pack.cards.filter((c) => isCardKnown(c.id)).length;
+    const seenCount = pack.cards.filter((c) => Boolean(state.srs[c.id])).length;
+    const masteredCount = pack.cards.filter((c) => state.srs[c.id]?.level === "mastered").length;
+    const rec = state.packProgress[pack.id] || null;
+    const passTarget = Math.max(1, Math.ceil(total * 0.8));
+    const quizPassed = Boolean(rec && rec.total > 0 && rec.bestScore >= Math.ceil(rec.total * 0.8));
+    const completed = total > 0 && (quizPassed || knownCount >= total);
+    return {
+      total,
+      knownCount,
+      seenCount,
+      masteredCount,
+      bestScore: rec ? rec.bestScore : null,
+      quizTotal: rec ? rec.total : total,
+      passTarget,
+      quizPassed,
+      completed
+    };
+  }
+
+  function getRecommendedPack(packsList) {
+    const packs = packsList || getAllPacks();
+    if (!packs.length) return null;
+    if (state.lastPackId) {
+      const last = packs.find((p) => p.id === state.lastPackId);
+      if (last && !getPackStats(last).completed) return last;
+    }
+    return packs.find((p) => !getPackStats(p).completed) || packs[0];
+  }
+
   function updateGlobalStats() {
     const all = getAllCards();
     const mastered = all.filter((c) => state.srs[c.id]?.level === "mastered").length;
     const due = getDueCards().length;
     const todayCount = state.dailyLog[todayKey()] || 0;
+    const packs = getAllPacks();
+    const completedPacks = packs.filter((p) => getPackStats(p).completed).length;
 
+    const elPacks = document.getElementById("stat-packs-count");
     const elMastered = document.getElementById("stat-mastered-count");
     const elDue = document.getElementById("stat-due-count");
     const elToday = document.getElementById("stat-today-count");
     const dBadge = document.getElementById("desktop-due-badge");
     const mBadge = document.getElementById("mobile-due-badge");
 
+    if (elPacks) elPacks.textContent = `${completedPacks} / ${packs.length} 包`;
     if (elMastered) elMastered.textContent = `${mastered} / ${all.length}`;
     if (elDue) elDue.textContent = String(due);
     if (elToday) elToday.textContent = `${todayCount} 題`;
@@ -590,18 +714,975 @@
     `;
   }
 
+  // ==================== VIEW 0: 循序漸進闖關單字包 (Guided Packs Roadmap & 3-Step Room) ====================
+  function stopPackListWalkthrough() {
+    if (ui.packs.listWalkTimer) {
+      clearTimeout(ui.packs.listWalkTimer);
+      ui.packs.listWalkTimer = null;
+    }
+    ui.packs.listWalkActive = false;
+    ui.packs.listWalkIdx = -1;
+  }
+
+  function openPackRoom(packId, initialStep) {
+    const pack = getPackById(packId);
+    if (!pack) return;
+    stopPackListWalkthrough();
+    stopFlashcardAutoplay();
+    ui.packs.activePackId = pack.id;
+    ui.packs.step = initialStep || "list";
+    ui.packs.revealedIds = {};
+    state.lastPackId = pack.id;
+    if (!state.packProgress[pack.id]) {
+      state.packProgress[pack.id] = {
+        bestScore: null,
+        total: pack.cards.length,
+        passedAt: null,
+        lastOpenedAt: Date.now()
+      };
+    } else {
+      state.packProgress[pack.id].lastOpenedAt = Date.now();
+    }
+    saveState();
+
+    if (ui.packs.step === "cards") {
+      syncFlashcardsToPack(pack.id);
+    } else if (ui.packs.step === "quiz") {
+      startPackQuiz(pack, ui.packs.quiz.mode);
+    }
+
+    if (ui.view !== "packs") {
+      switchView("packs");
+    } else {
+      renderPacksView();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
+
+  function syncFlashcardsToPack(packId) {
+    stopFlashcardAutoplay();
+    ui.fc.packId = packId;
+    ui.fc.level = "all";
+    ui.fc.scene = "all";
+    rebuildFlashcardDeck(false);
+  }
+
+  function runPackListWalkthrough() {
+    const pack = getPackById(ui.packs.activePackId);
+    if (
+      !ui.packs.listWalkActive ||
+      ui.view !== "packs" ||
+      !pack ||
+      ui.packs.step !== "list" ||
+      !pack.cards.length
+    ) {
+      stopPackListWalkthrough();
+      if (ui.view === "packs") renderPacksView();
+      return;
+    }
+
+    ui.packs.listWalkIdx += 1;
+    if (ui.packs.listWalkIdx >= pack.cards.length) {
+      stopPackListWalkthrough();
+      renderPacksView();
+      showToast("👏 本包 10 個單字發音已聽完一輪！可以去步驟 ② 翻字卡囉");
+      return;
+    }
+
+    const card = pack.cards[ui.packs.listWalkIdx];
+    renderPacksView();
+    speakText(card.word);
+
+    ui.packs.listWalkTimer = setTimeout(() => {
+      if (!ui.packs.listWalkActive) return;
+      runPackListWalkthrough();
+    }, 2400);
+  }
+
+  function startPackQuiz(pack, mode, retryOnlyIds) {
+    if (!pack || !pack.cards.length) return;
+    const quizMode = mode === "vibe" ? "vibe" : "basic";
+    const targetCards =
+      Array.isArray(retryOnlyIds) && retryOnlyIds.length
+        ? pack.cards.filter((c) => retryOnlyIds.includes(c.id))
+        : pack.cards.slice();
+
+    const allCards = getAllCards();
+    const sameLevelPool = allCards.filter((c) => String(c.level) === String(pack.level));
+
+    const questions = shuffleArray(targetCards).map((card, idx) => {
+      if (quizMode === "vibe" && card.scenario?.vibeOptions?.length) {
+        const ansIdx = Number(card.scenario.vibeAnswer || 0);
+        const opts = shuffleArray(
+          card.scenario.vibeOptions.map((txt, oIdx) => ({
+            text: txt,
+            sub: "",
+            isCorrect: oIdx === ansIdx
+          }))
+        );
+        return {
+          cardId: card.id,
+          kind: "vibe",
+          options: opts
+        };
+      }
+
+      // Beginner-friendly recognition mode: 70% EN -> ZH, 30% ZH -> EN
+      const useZhToEn = targetCards.length >= 4 && idx >= Math.ceil(targetCards.length * 0.7);
+      const distractorPool = [
+        ...pack.cards.filter((c) => c.id !== card.id),
+        ...sameLevelPool.filter((c) => c.id !== card.id && !pack.cardIds.includes(c.id))
+      ];
+      const distractors = shuffleArray(distractorPool).slice(0, 3);
+
+      if (useZhToEn) {
+        const opts = shuffleArray([
+          {
+            text: card.word,
+            sub: `${card.pos || ""} ${card.phonetic || ""}`.trim(),
+            isCorrect: true
+          },
+          ...distractors.map((d) => ({
+            text: d.word,
+            sub: `${d.pos || ""} ${d.phonetic || ""}`.trim(),
+            isCorrect: false
+          }))
+        ]);
+        return {
+          cardId: card.id,
+          kind: "zh-to-en",
+          options: opts
+        };
+      }
+
+      const opts = shuffleArray([
+        {
+          text: card.zhDef || card.coreFeel,
+          sub: card.pos || "",
+          isCorrect: true
+        },
+        ...distractors.map((d) => ({
+          text: d.zhDef || d.coreFeel,
+          sub: d.pos || "",
+          isCorrect: false
+        }))
+      ]);
+      return {
+        cardId: card.id,
+        kind: "en-to-zh",
+        options: opts
+      };
+    });
+
+    ui.packs.quiz = {
+      mode: quizMode,
+      packId: pack.id,
+      questions,
+      index: 0,
+      chosenIdx: null,
+      showHint: false,
+      correctCount: 0,
+      wrongIds: [],
+      finished: false,
+      isRetrySubset: Boolean(retryOnlyIds && retryOnlyIds.length)
+    };
+
+    const firstQ = questions[0];
+    if (firstQ && firstQ.kind === "en-to-zh") {
+      const firstCard = getCardById(firstQ.cardId);
+      if (firstCard) setTimeout(() => speakText(firstCard.word), 100);
+    }
+  }
+
+  function answerPackQuizOption(optIdx) {
+    const qState = ui.packs.quiz;
+    if (qState.finished || qState.chosenIdx !== null) return;
+    const curQ = qState.questions[qState.index];
+    if (!curQ) return;
+    const picked = curQ.options[optIdx];
+    if (!picked) return;
+
+    qState.chosenIdx = optIdx;
+    const isCorrect = Boolean(picked.isCorrect);
+    if (isCorrect) {
+      qState.correctCount += 1;
+    } else if (!qState.wrongIds.includes(curQ.cardId)) {
+      qState.wrongIds.push(curQ.cardId);
+    }
+
+    recordSrsRating(curQ.cardId, isCorrect ? "good" : "again", isCorrect);
+    const card = getCardById(curQ.cardId);
+    if (card) speakText(card.word);
+    renderPacksView();
+  }
+
+  function nextPackQuizQuestion() {
+    const qState = ui.packs.quiz;
+    const pack = getPackById(ui.packs.activePackId);
+    if (!pack || qState.finished) return;
+
+    if (qState.index + 1 < qState.questions.length) {
+      qState.index += 1;
+      qState.chosenIdx = null;
+      qState.showHint = false;
+      renderPacksView();
+      const nextQ = qState.questions[qState.index];
+      if (nextQ && nextQ.kind === "en-to-zh") {
+        const nextCard = getCardById(nextQ.cardId);
+        if (nextCard) setTimeout(() => speakText(nextCard.word), 90);
+      }
+      return;
+    }
+
+    // Finished quiz! Record score if full pack quiz (or if retry cleared everything)
+    qState.finished = true;
+    const prev = state.packProgress[pack.id] || {
+      bestScore: null,
+      total: pack.cards.length,
+      passedAt: null
+    };
+    if (!qState.isRetrySubset) {
+      const best = prev.bestScore === null ? qState.correctCount : Math.max(prev.bestScore, qState.correctCount);
+      const passed = best >= Math.ceil(pack.cards.length * 0.8);
+      state.packProgress[pack.id] = {
+        bestScore: best,
+        total: pack.cards.length,
+        passedAt: passed ? prev.passedAt || Date.now() : prev.passedAt,
+        lastOpenedAt: Date.now()
+      };
+      saveState();
+      updateGlobalStats();
+    }
+    renderPacksView();
+  }
+
+  function renderPacksRoadmap() {
+    const packs = getAllPacks();
+    const completedCount = packs.filter((p) => getPackStats(p).completed).length;
+    const totalKnownWords = getAllCards().filter((c) => isCardKnown(c.id)).length;
+    const recPack = getRecommendedPack(packs);
+    const recStats = recPack ? getPackStats(recPack) : null;
+    const hasStartedAny = totalKnownWords > 0 || Boolean(state.lastPackId);
+
+    const heroHtml = recPack
+      ? `
+        <div class="packs-hero-card">
+          <div class="packs-hero-top">
+            <div>
+              <div class="packs-hero-eyebrow">
+                ${hasStartedAny ? "🧭 繼續你的專屬進度（完全不用自己想今天背什麼）" : "🌱 零基礎破冰導航・不知從何下手就點這裡"}
+              </div>
+              <h2 class="packs-hero-title">
+                ${hasStartedAny ? "下一關挑戰" : "推薦第一站"}：第 ${esc(recPack.labelNum)} 包｜${esc(recPack.title)}
+              </h2>
+              <p class="packs-hero-sub">
+                ${esc(recPack.desc)}（本包只有 <strong>${recStats.total} 個單字</strong>，目前已認識 <strong>${recStats.knownCount} / ${recStats.total}</strong> 字，已通關 <strong>${completedCount} / ${packs.length}</strong> 包）
+              </p>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start; flex-shrink: 0;">
+              <button
+                type="button"
+                class="primary-btn"
+                style="padding: 0 20px; height: 44px; font-size: 0.94rem;"
+                data-open-pack="${esc(recPack.id)}"
+              >
+                ▶ ${recStats.seenCount > 0 ? `繼續第 ${esc(recPack.labelNum)} 包` : `從第 ${esc(recPack.labelNum)} 包開始（10 字）`}
+              </button>
+            </div>
+          </div>
+
+          <div class="packs-how-strip">
+            <span>💡 每包只要 3 分鐘、照著 3 步走就不迷路：</span>
+            <span>① 👀 先看中文清單＋聽發音</span>
+            <span>➔</span>
+            <span>② 🃏 翻這 10 張字卡記印象</span>
+            <span>➔</span>
+            <span>③ 🎯 10 題入門認字小測驗拿 ✅ 通關</span>
+          </div>
+        </div>
+      `
+      : "";
+
+    const baseStages = window.VIBE_PACK_STAGES || [];
+    const stages = state.customCards.length
+      ? [
+          ...baseStages,
+          {
+            id: "stage-custom",
+            badge: "✨ 第四階段・我的專屬擴充",
+            title: "AI 擴充與自建單字包",
+            subtitle: "你額外擴充的新單字也會自動每 10 字打包成一關，隨時複習驗收。",
+            levelTag: "專屬字包"
+          }
+        ]
+      : baseStages;
+
+    const filterChipsHtml = `
+      <div class="filter-scroll" role="tablist" aria-label="闖關階段篩選">
+        <button
+          type="button"
+          class="filter-chip ${ui.packs.stageFilter === "all" ? "active" : ""}"
+          data-pack-stage-filter="all"
+        >
+          全部關卡 (${packs.length} 包)
+        </button>
+        <button
+          type="button"
+          class="filter-chip ${ui.packs.stageFilter === "stage-1" ? "active" : ""}"
+          data-pack-stage-filter="stage-1"
+        >
+          🌱 第一階段：零基礎破冰 (5 包)
+        </button>
+        <button
+          type="button"
+          class="filter-chip ${ui.packs.stageFilter === "stage-2" ? "active" : ""}"
+          data-pack-stage-filter="stage-2"
+        >
+          🌿 第二階段：職場實戰核心 (8 包)
+        </button>
+        <button
+          type="button"
+          class="filter-chip ${ui.packs.stageFilter === "stage-3" ? "active" : ""}"
+          data-pack-stage-filter="stage-3"
+        >
+          🌳 第三階段：高分進階挑戰 (5 包)
+        </button>
+        ${
+          state.customCards.length
+            ? `<button
+                type="button"
+                class="filter-chip ${ui.packs.stageFilter === "stage-custom" ? "active" : ""}"
+                data-pack-stage-filter="stage-custom"
+              >
+                ✨ 我的 AI 擴充包
+              </button>`
+            : ""
+        }
+      </div>
+    `;
+
+    const stagesHtml = stages
+      .filter((st) => ui.packs.stageFilter === "all" || ui.packs.stageFilter === st.id)
+      .map((st, sIdx) => {
+        const stagePacks = packs.filter((p) => p.stageId === st.id);
+        if (!stagePacks.length) return "";
+        const stageDone = stagePacks.filter((p) => getPackStats(p).completed).length;
+        const badgeCls =
+          st.id === "stage-1" ? "st-1" : st.id === "stage-2" ? "st-2" : st.id === "stage-3" ? "st-3" : "";
+
+        const cardsHtml = stagePacks
+          .map((pack) => {
+            const ps = getPackStats(pack);
+            const isRec = recPack && recPack.id === pack.id && !ps.completed;
+            const pct = ps.total > 0 ? Math.round((ps.knownCount / ps.total) * 100) : 0;
+
+            let statusHtml = `<span class="pack-status-pill">待挑戰 · ${ps.total} 字</span>`;
+            if (ps.completed) {
+              statusHtml = `<span class="pack-status-pill done">✅ 已通關${
+                ps.bestScore !== null ? ` (${ps.bestScore}/${ps.quizTotal})` : ""
+              }</span>`;
+            } else if (isRec) {
+              statusHtml = `<span class="pack-status-pill next">⭐ 推薦現在學</span>`;
+            } else if (ps.seenCount > 0 || ps.bestScore !== null) {
+              statusHtml = `<span class="pack-status-pill active">🔥 進行中 (${ps.knownCount}/${ps.total})</span>`;
+            }
+
+            const previewChips = pack.cards
+              .slice(0, 4)
+              .map((c) => {
+                const known = isCardKnown(c.id);
+                return `<span class="pack-word-chip ${known ? "known" : ""}">${esc(c.word)} ${esc(
+                  shortZhGloss(c.zhDef)
+                )}</span>`;
+              })
+              .join("");
+            const moreCount = Math.max(0, pack.cards.length - 4);
+
+            return `
+              <button
+                type="button"
+                class="pack-card ${ps.completed ? "completed" : ""} ${isRec ? "recommended" : ""}"
+                data-open-pack="${esc(pack.id)}"
+              >
+                <div style="width: 100%;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px;">
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                      <span class="pack-num-pill">第 ${esc(pack.labelNum)} 包</span>
+                      <span class="fc-level-pill ${
+                        pack.level === "600" ? "lv-600" : pack.level === "860" ? "lv-860" : "lv-750"
+                      }">TOEIC ${esc(pack.level)}+</span>
+                    </div>
+                    ${statusHtml}
+                  </div>
+                  <h3 class="pack-card-title">${esc(pack.title)}</h3>
+                  <p class="pack-card-desc">${esc(pack.desc)}</p>
+                </div>
+
+                <div style="width: 100%; display: flex; flex-direction: column; gap: 9px;">
+                  <div class="pack-preview-chips">
+                    ${previewChips}
+                    ${moreCount > 0 ? `<span class="pack-word-chip">+${moreCount} 字</span>` : ""}
+                  </div>
+                  <div class="pack-prog-row">
+                    <span>已認識 ${ps.knownCount} / ${ps.total} 字</span>
+                    <div class="pack-mini-bar">
+                      <div class="pack-mini-fill" style="width: ${ps.completed ? 100 : pct}%;"></div>
+                    </div>
+                    <span style="color: var(--brand-ink);">進入 →</span>
+                  </div>
+                </div>
+              </button>
+            `;
+          })
+          .join("");
+
+        return `
+          <div class="packs-stage-block">
+            <div class="packs-stage-header">
+              <div>
+                <span class="packs-stage-badge ${badgeCls}">${esc(st.badge)}</span>
+                <strong style="font-size: 1.04rem;">${esc(st.title)}</strong>
+              </div>
+              <span style="font-size: 0.8rem; font-weight: 700; color: var(--ink-muted);">
+                本階段進度：${stageDone} / ${stagePacks.length} 包已通關
+              </span>
+            </div>
+            <p style="font-size: 0.84rem; color: var(--ink-secondary); margin: -4px 0 12px 2px;">
+              ${esc(st.subtitle)}
+            </p>
+            <div class="packs-grid">${cardsHtml}</div>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `${heroHtml}${filterChipsHtml}${stagesHtml}`;
+  }
+
+  function renderPackStudyRoom(pack) {
+    const packs = getAllPacks();
+    const curPackIdx = packs.findIndex((p) => p.id === pack.id);
+    const prevPack = curPackIdx > 0 ? packs[curPackIdx - 1] : null;
+    const nextPack = curPackIdx >= 0 && curPackIdx + 1 < packs.length ? packs[curPackIdx + 1] : null;
+    const ps = getPackStats(pack);
+
+    const headerHtml = `
+      <div class="pack-room-header">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
+          <button type="button" class="icon-btn" id="btn-pack-back-map">
+            ← 返回全部單字包地圖
+          </button>
+          <div style="display: flex; gap: 6px; align-items: center;">
+            ${
+              prevPack
+                ? `<button type="button" class="icon-btn" data-open-pack="${esc(prevPack.id)}" title="${esc(
+                    prevPack.title
+                  )}">← 第 ${esc(prevPack.labelNum)} 包</button>`
+                : ""
+            }
+            ${
+              nextPack
+                ? `<button type="button" class="icon-btn" data-open-pack="${esc(nextPack.id)}" title="${esc(
+                    nextPack.title
+                  )}">第 ${esc(nextPack.labelNum)} 包 →</button>`
+                : ""
+            }
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px;">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span class="pack-num-pill">第 ${esc(pack.labelNum)} 包</span>
+            <span class="fc-level-pill ${
+              pack.level === "600" ? "lv-600" : pack.level === "860" ? "lv-860" : "lv-750"
+            }">TOEIC ${esc(pack.level)}+</span>
+            <h2 style="font-size: clamp(1.12rem, 2.5vw, 1.35rem); font-weight: 800; margin: 0;">
+              ${esc(pack.title)}
+            </h2>
+          </div>
+          <span style="font-size: 0.82rem; font-weight: 700; color: ${
+            ps.completed ? "var(--success)" : "var(--brand-ink)"
+          };">
+            ${ps.completed ? "✅ 本包已通關" : `目前已認識 ${ps.knownCount} / ${ps.total} 字`}
+            ${ps.bestScore !== null ? ` · 測驗最高 ${ps.bestScore}/${ps.quizTotal}` : ""}
+          </span>
+        </div>
+        <p style="font-size: 0.84rem; color: var(--ink-secondary); margin: 6px 0 0 0;">
+          ${esc(pack.desc)}
+        </p>
+      </div>
+
+      <div class="pack-stepper" role="tablist" aria-label="單字包三步驟學習流程">
+        <button
+          type="button"
+          class="pack-step-btn ${ui.packs.step === "list" ? "active" : ""}"
+          data-pack-step="list"
+        >
+          <span class="pack-step-num">1</span>
+          <span>👀 先看清單認字（${pack.cards.length} 字）</span>
+        </button>
+        <button
+          type="button"
+          class="pack-step-btn ${ui.packs.step === "cards" ? "active" : ""}"
+          data-pack-step="cards"
+        >
+          <span class="pack-step-num">2</span>
+          <span>🃏 翻字卡記印象</span>
+        </button>
+        <button
+          type="button"
+          class="pack-step-btn ${ui.packs.step === "quiz" ? "active" : ""}"
+          data-pack-step="quiz"
+        >
+          <span class="pack-step-num">3</span>
+          <span>🎯 10 題輕鬆驗收過關</span>
+        </button>
+      </div>
+    `;
+
+    let stepBodyHtml = "";
+
+    if (ui.packs.step === "list") {
+      const rowsHtml = pack.cards
+        .map((c, idx) => {
+          const known = isCardKnown(c.id);
+          const isWalking = ui.packs.listWalkActive && ui.packs.listWalkIdx === idx;
+          const isMasked = ui.packs.maskZh && !ui.packs.revealedIds[c.id];
+          const sampleChunk = c.chunks?.[0];
+          return `
+            <div class="pack-word-row ${known ? "known-row" : ""} ${isWalking ? "speaking-row" : ""}">
+              <span class="pack-row-idx">${String(idx + 1).padStart(2, "0")}</span>
+
+              <div style="min-width: 0;">
+                <div style="display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
+                  <strong style="font-size: 1.15rem; font-weight: 800; letter-spacing: -0.01em;">
+                    ${esc(c.word)}
+                  </strong>
+                  ${c.phonetic ? `<span class="word-phonetic" style="font-size: 0.84rem;">${esc(c.phonetic)}</span>` : ""}
+                  <span class="fc-pos-pill" style="font-size: 0.74rem; padding: 1px 8px;">${esc(c.pos || "核心詞")}</span>
+                </div>
+
+                ${
+                  isMasked
+                    ? `<button type="button" class="pack-zh-mask" data-pack-peek-zh="${esc(c.id)}">
+                        🙈 點一下偷看中文意思
+                      </button>`
+                    : `
+                      <div style="font-size: 0.93rem; font-weight: 700; color: var(--ink-primary); margin-bottom: 3px;">
+                        ${esc(c.zhDef || c.coreFeel)}
+                      </div>
+                      <div style="font-size: 0.8rem; color: var(--ink-secondary);">
+                        ${
+                          sampleChunk
+                            ? `🗣️ 常這樣搭：<strong>${esc(sampleChunk.en)}</strong>（${esc(sampleChunk.zh)}）`
+                            : `💡 畫面：${esc(c.coreFeel)}`
+                        }
+                      </div>
+                    `
+                }
+              </div>
+
+              <div class="pack-row-actions">
+                <button
+                  type="button"
+                  class="speak-btn"
+                  style="padding: 5px 11px; font-size: 0.8rem;"
+                  data-speak-text="${esc(c.word)}"
+                >
+                  🔊 發音
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  style="height: 32px; font-size: 0.78rem; ${
+                    known ? "background: var(--brand-soft); color: var(--brand-ink); border-color: transparent;" : ""
+                  }"
+                  data-pack-toggle-know="${esc(c.id)}"
+                  title="標記這個字是否已經認識"
+                >
+                  ${known ? "⭕ 已熟" : "標記熟"}
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  style="height: 32px; font-size: 0.78rem;"
+                  data-open-word-modal="${esc(c.id)}"
+                >
+                  詳解
+                </button>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      stepBodyHtml = `
+        <div class="flashcard-toolbar" style="margin-bottom: 12px;">
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+            <button
+              type="button"
+              class="icon-btn ${ui.packs.listWalkActive ? "autoplay-active" : ""}"
+              id="btn-pack-walkthrough"
+            >
+              ${ui.packs.listWalkActive ? "⏸ 停止連聽" : `🎧 整包 ${pack.cards.length} 字自動唸一輪`}
+            </button>
+            <button
+              type="button"
+              class="toggle-pill ${ui.packs.maskZh ? "on" : ""}"
+              id="btn-pack-toggle-mask"
+            >
+              🙈 遮住中文自測 ${ui.packs.maskZh ? "ON" : "OFF"}
+            </button>
+          </div>
+          <button type="button" class="primary-btn" style="height: 36px;" data-pack-step="cards">
+            下一步：🃏 翻這 ${pack.cards.length} 張字卡 →
+          </button>
+        </div>
+
+        <div class="pack-word-list">${rowsHtml}</div>
+
+        <div class="paper-card" style="margin-top: 16px; padding: 18px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+          <div>
+            <strong style="font-size: 0.96rem;">👀 第一步只要先看過、聽過聲音就好！</strong>
+            <p style="font-size: 0.83rem; color: var(--ink-secondary); margin: 3px 0 0 0;">
+              不用在這裡死背到一百分，接著用「翻字卡」跟「10 題認字小測驗」刷兩輪自然就記起來了。
+            </p>
+          </div>
+          <button type="button" class="primary-btn" data-pack-step="cards">
+            🃏 進入步驟 ②：翻字卡背這 ${pack.cards.length} 字 →
+          </button>
+        </div>
+      `;
+    } else if (ui.packs.step === "cards") {
+      if (ui.fc.packId !== pack.id) {
+        syncFlashcardsToPack(pack.id);
+      }
+      stepBodyHtml = `
+        ${buildFlashcardStageHtml({ inPackRoom: true, pack })}
+        <div class="paper-card" style="margin-top: 16px; padding: 16px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+          <div>
+            <strong style="font-size: 0.95rem;">🎯 字卡翻完一輪了嗎？來拿本包「✅ 已通關」勾勾！</strong>
+            <p style="font-size: 0.82rem; color: var(--ink-secondary); margin: 2px 0 0 0;">
+              預設是「🌱 入門認字測驗」（直接考單字意思，不用怕看不懂長句子），答對 8 成即通關！
+            </p>
+          </div>
+          <button type="button" class="primary-btn" data-pack-step="quiz">
+            🎯 進入步驟 ③：${pack.cards.length} 題輕鬆驗收 →
+          </button>
+        </div>
+      `;
+    } else {
+      // Step 3: Pack Quiz
+      if (ui.packs.quiz.packId !== pack.id || !ui.packs.quiz.questions.length) {
+        startPackQuiz(pack, ui.packs.quiz.mode);
+      }
+      stepBodyHtml = renderPackQuizStage(pack, nextPack);
+    }
+
+    return `${headerHtml}${stepBodyHtml}`;
+  }
+
+  function renderPackQuizStage(pack, nextPack) {
+    const qState = ui.packs.quiz;
+    const modeBarHtml = `
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+        <div class="segmented-bar" style="margin-bottom: 0;">
+          <button
+            type="button"
+            class="seg-btn ${qState.mode === "basic" ? "active" : ""}"
+            data-pack-quiz-mode="basic"
+          >
+            🌱 入門認字測驗（考單字意思・推薦初學）
+          </button>
+          <button
+            type="button"
+            class="seg-btn ${qState.mode === "vibe" ? "active" : ""}"
+            data-pack-quiz-mode="vibe"
+          >
+            ⚡ 進階句子氣場（考整句多益語境）
+          </button>
+        </div>
+        <button type="button" class="icon-btn" id="btn-pack-quiz-restart">
+          🔄 重新出題
+        </button>
+      </div>
+    `;
+
+    if (qState.finished) {
+      const totalQ = qState.questions.length;
+      const pct = totalQ > 0 ? Math.round((qState.correctCount / totalQ) * 100) : 0;
+      const passed = pct >= 80;
+      const wrongCards = qState.wrongIds.map((id) => getCardById(id)).filter(Boolean);
+
+      const wrongListHtml = wrongCards.length
+        ? `
+          <div style="text-align: left; margin: 18px 0; padding: 14px 16px; border-radius: var(--radius-md); background: var(--bg-subtle); border: 1px solid var(--border-hairline);">
+            <div style="font-size: 0.84rem; font-weight: 800; margin-bottom: 10px; color: var(--terracotta);">
+              💡 剛才差一點點的 ${wrongCards.length} 個字（點一下聽發音馬上補起來）：
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 8px;">
+              ${wrongCards
+                .map(
+                  (wc) => `
+                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding-bottom: 6px; border-bottom: 1px dashed var(--border-hairline);">
+                    <div>
+                      <strong>${esc(wc.word)}</strong>
+                      <span class="fc-pos-pill" style="font-size: 0.72rem; padding: 1px 7px; margin: 0 6px;">${esc(
+                        wc.pos || ""
+                      )}</span>
+                      <span style="font-size: 0.88rem; color: var(--ink-secondary);">${esc(
+                        wc.zhDef || wc.coreFeel
+                      )}</span>
+                    </div>
+                    <button type="button" class="speak-btn" style="padding: 4px 10px; font-size: 0.76rem;" data-speak-text="${esc(
+                      wc.word
+                    )}">🔊 聽發音</button>
+                  </div>`
+                )
+                .join("")}
+            </div>
+          </div>
+        `
+        : "";
+
+      return `
+        ${modeBarHtml}
+        <article class="paper-card" style="text-align: center; padding: 28px 22px;">
+          <div style="display: inline-block; padding: 4px 14px; border-radius: var(--radius-pill); font-weight: 800; font-size: 0.82rem; margin-bottom: 10px; background: ${
+            passed ? "var(--success-soft)" : "var(--ochre-soft)"
+          }; color: ${passed ? "var(--success)" : "var(--ochre)"};">
+            ${passed ? "✅ 恭喜達成 80% 通關門檻！" : "💪 已經抓到不少字囉！再補一下錯題就通關"}
+          </div>
+          <h3 style="font-size: clamp(1.4rem, 3vw, 1.8rem); font-weight: 800; margin: 0 0 6px 0;">
+            第 ${esc(pack.labelNum)} 包驗收成績：${qState.correctCount} / ${totalQ} 題正確（${pct}%）
+          </h3>
+          <p style="font-size: 0.88rem; color: var(--ink-secondary); margin: 0 auto 14px; max-width: 520px;">
+            答對的單字已自動幫你排入 SRS 記憶曲線；答錯的單字也會優先在「記憶喚醒」提醒你複習。
+          </p>
+
+          ${wrongListHtml}
+
+          <div style="display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 16px;">
+            ${
+              wrongCards.length
+                ? `<button type="button" class="secondary-btn" id="btn-pack-quiz-retry-wrong">
+                    🔁 只重考剛才答錯的 ${wrongCards.length} 題
+                  </button>`
+                : ""
+            }
+            <button type="button" class="secondary-btn" id="btn-pack-quiz-restart-bottom">
+              🔄 整包 ${pack.cards.length} 字再測一次
+            </button>
+            ${
+              nextPack
+                ? `<button type="button" class="primary-btn" data-open-pack="${esc(nextPack.id)}">
+                    🚀 前往下一包：第 ${esc(nextPack.labelNum)} 包（${esc(nextPack.title)}）→
+                  </button>`
+                : `<button type="button" class="primary-btn" id="btn-pack-back-map-finish">
+                    🗺️ 返回全部單字包地圖
+                  </button>`
+            }
+          </div>
+        </article>
+      `;
+    }
+
+    const curQ = qState.questions[qState.index];
+    const card = curQ ? getCardById(curQ.cardId) : null;
+    if (!curQ || !card) return modeBarHtml;
+
+    const totalQ = qState.questions.length;
+    const progressPct = Math.round(((qState.index + 1) / totalQ) * 100);
+    const answered = qState.chosenIdx !== null;
+    const keys = ["A", "B", "C", "D"];
+
+    let promptHtml = "";
+    if (curQ.kind === "en-to-zh") {
+      promptHtml = `
+        <div style="text-align: center; padding: 18px 10px 14px;">
+          <span class="fc-pos-pill">${esc(card.pos || "核心詞")}</span>
+          <h3 style="font-size: clamp(1.9rem, 4.8vw, 2.6rem); font-weight: 800; margin: 8px 0 4px; letter-spacing: -0.02em;">
+            ${esc(card.word)}
+          </h3>
+          ${card.phonetic ? `<div class="word-phonetic" style="margin-bottom: 10px;">${esc(card.phonetic)}</div>` : ""}
+          <div style="display: flex; justify-content: center; gap: 8px; flex-wrap: wrap;">
+            <button type="button" class="speak-btn" data-speak-text="${esc(card.word)}">🔊 聽單字發音</button>
+            ${
+              !answered
+                ? `<button type="button" class="icon-btn" id="btn-pack-quiz-hint">
+                    ${qState.showHint ? "🙈 收起提示" : "💡 看搭配詞提示"}
+                  </button>`
+                : ""
+            }
+          </div>
+          ${
+            qState.showHint && !answered
+              ? `<div class="lifesaver-box" style="text-align: left; margin-top: 12px;">
+                  🗣️ 常見搭配：<strong>${esc(card.chunks?.[0]?.en || card.scenario?.highlight || card.word)}</strong>
+                  ${card.scenario?.contextTag ? `（常出現在：${esc(card.scenario.contextTag)}）` : ""}
+                </div>`
+              : ""
+          }
+        </div>
+        <p class="vibe-question-label"><span>請選出「${esc(card.word)}」最準確的中文意思：</span></p>
+      `;
+    } else if (curQ.kind === "zh-to-en") {
+      promptHtml = `
+        <div style="text-align: center; padding: 18px 10px 14px;">
+          <span class="fc-pos-pill">${esc(card.pos || "核心詞")}</span>
+          <h3 style="font-size: clamp(1.25rem, 3vw, 1.65rem); font-weight: 800; margin: 10px auto 6px; max-width: 560px;">
+            ${esc(card.zhDef || card.coreFeel)}
+          </h3>
+          <p style="font-size: 0.85rem; color: var(--ink-secondary); margin: 0;">
+            💡 語感畫面：${esc(card.coreFeel)}
+          </p>
+        </div>
+        <p class="vibe-question-label"><span>這個意思對應本包哪一個英文單字？</span></p>
+      `;
+    } else {
+      // Vibe sentence mode inside Pack Quiz
+      promptHtml = `
+        <div class="scenario-stage">
+          <p class="scenario-sentence">
+            ${renderHighlightedSentence(card.scenario?.sentence, card.scenario?.highlight)}
+          </p>
+          <div class="stage-controls">
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button type="button" class="speak-btn" data-speak-text="${esc(card.scenario?.sentence || "")}">
+                🔊 聽整句語氣
+              </button>
+              ${
+                !answered
+                  ? `<button type="button" class="icon-btn" id="btn-pack-quiz-hint">
+                      ${qState.showHint ? "🙈 收起中文線索" : "🛟 看不懂整句？點我看中文線索"}
+                    </button>`
+                  : ""
+              }
+            </div>
+          </div>
+          ${
+            qState.showHint && !answered
+              ? `<div class="lifesaver-box">
+                  🛟 <strong>底子救星線索：</strong>這句出自「${esc(card.scenario?.contextTag || "職場對話")}」，重點字
+                  <strong>${esc(card.word)} (${esc(card.pos || "")})</strong> 的核心意思是「<strong>${esc(
+                  card.zhDef || card.coreFeel
+                )}</strong>」。用這個線索判斷下面的情境吧！
+                </div>`
+              : ""
+          }
+        </div>
+        <p class="vibe-question-label">
+          <span>直覺判斷：${esc(card.scenario?.vibeQuestion || "這句話的真實處境是什麼？")}</span>
+        </p>
+      `;
+    }
+
+    const optionsHtml = curQ.options
+      .map((opt, idx) => {
+        let cls = "option-btn";
+        if (answered) {
+          if (opt.isCorrect) cls += " correct";
+          else if (idx === qState.chosenIdx) cls += " wrong";
+          else cls += " dimmed";
+        }
+        return `
+          <button
+            type="button"
+            class="${cls}"
+            data-pack-quiz-pick="${idx}"
+            ${answered ? "disabled" : ""}
+          >
+            <span class="option-key">${keys[idx] || idx + 1}</span>
+            <span>
+              <strong>${esc(opt.text)}</strong>
+              ${opt.sub ? `<span style="margin-left: 8px; font-size: 0.8rem; color: var(--ink-muted);">${esc(opt.sub)}</span>` : ""}
+            </span>
+          </button>
+        `;
+      })
+      .join("");
+
+    let afterAnswerHtml = "";
+    if (answered) {
+      const hit = Boolean(curQ.options[qState.chosenIdx]?.isCorrect);
+      const isLast = qState.index + 1 >= totalQ;
+      afterAnswerHtml = `
+        <div style="margin-top: 16px; padding: 14px 16px; border-radius: var(--radius-md); background: ${
+          hit ? "var(--success-soft)" : "var(--danger-soft)"
+        };">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 6px;">
+            <strong style="font-size: 0.96rem;">
+              ${hit ? "🎯 答對了！印象 +1" : `💡 沒關係，正解是：${esc(card.word)} — ${esc(card.zhDef || card.coreFeel)}`}
+            </strong>
+            <button type="button" class="primary-btn" id="btn-pack-quiz-next">
+              ${isLast ? "🎉 看本包驗收成績 →" : "下一題 →"}
+            </button>
+          </div>
+          <p style="margin: 0; font-size: 0.85rem; color: var(--ink-secondary);">
+            <strong>⚡ 秒記畫面：</strong>${esc(card.mentalImage)}
+          </p>
+          ${
+            card.scenario?.sentence
+              ? `<p style="margin: 6px 0 0 0; font-size: 0.83rem; color: var(--ink-secondary);">
+                  📖 例句：${esc(card.scenario.sentence)}（${esc(card.scenario.translation || "")}）
+                </p>`
+              : ""
+          }
+        </div>
+      `;
+    }
+
+    return `
+      ${modeBarHtml}
+      <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.8rem; color: var(--ink-secondary); margin-bottom: 6px;">
+        <span>本包驗收進度：第 <strong style="font-family: var(--font-mono);">${qState.index + 1}</strong> / <strong style="font-family: var(--font-mono);">${totalQ}</strong> 題</span>
+        <span>目前答對：<strong style="color: var(--brand-ink);">${qState.correctCount}</strong> 題</span>
+      </div>
+      <div class="flashcard-progress-track">
+        <div class="flashcard-progress-fill" style="width: ${progressPct}%;"></div>
+      </div>
+
+      <article class="paper-card">
+        ${promptHtml}
+        <div class="options-stack">${optionsHtml}</div>
+        ${afterAnswerHtml}
+      </article>
+    `;
+  }
+
+  function renderPacksView() {
+    const mount = document.getElementById("packs-stage-mount");
+    if (!mount) return;
+    if (ui.packs.activePackId) {
+      const pack = getPackById(ui.packs.activePackId);
+      if (pack) {
+        mount.innerHTML = renderPackStudyRoom(pack);
+        return;
+      }
+      ui.packs.activePackId = null;
+    }
+    mount.innerHTML = renderPacksRoadmap();
+  }
+
   // ==================== VIEW 1: 情境氣場盲測 (Vibe Check) ====================
   function getFilteredVibePool() {
-    const all = getAllCards();
-    if (ui.vibeScene === "all") return all;
+    let pool = getAllCards();
+    if (ui.vibePackId && ui.vibePackId !== "all") {
+      const pack = getPackById(ui.vibePackId);
+      if (pack) {
+        const idSet = new Set(pack.cardIds);
+        pool = pool.filter((c) => idSet.has(c.id));
+      }
+    }
+    if (ui.vibeScene === "all") return pool;
     if (ui.vibeScene === "unmastered") {
-      const pool = all.filter((c) => state.srs[c.id]?.level !== "mastered");
-      return pool.length ? pool : all;
+      const unm = pool.filter((c) => state.srs[c.id]?.level !== "mastered");
+      return unm.length ? unm : pool;
     }
     if (ui.vibeScene === "starred") {
-      return all.filter((c) => state.starred[c.id]);
+      return pool.filter((c) => state.starred[c.id]);
     }
-    return all.filter((c) => c.scene === ui.vibeScene);
+    return pool.filter((c) => c.scene === ui.vibeScene);
   }
 
   function pickNextVibeCard(forceDifferentFromId) {
@@ -639,6 +1720,7 @@
     ui.vibeCurrentId = card.id;
     ui.vibeChosenOrigIdx = null;
     ui.vibePeeked = false;
+    ui.vibeShowLifesaver = false;
     const rawOpts = (card.scenario?.vibeOptions || []).map((text, origIdx) => ({
       text,
       origIdx
@@ -653,24 +1735,40 @@
   function renderVibeSceneFilters() {
     const mount = document.getElementById("vibe-scene-filters");
     if (!mount) return;
+    const packs = getAllPacks();
+    const packOptionsHtml = [
+      `<option value="all" ${ui.vibePackId === "all" ? "selected" : ""}>📦 全部單字包 (${getAllCards().length} 字)</option>`,
+      ...packs.map(
+        (p) =>
+          `<option value="${esc(p.id)}" ${ui.vibePackId === p.id ? "selected" : ""}>第 ${esc(
+            p.labelNum
+          )} 包｜${esc(p.title)} (${p.cards.length}字)</option>`
+      )
+    ].join("");
+
     const items = [
-      { id: "all", label: "全部職場情境" },
-      { id: "unmastered", label: "只練未熟語感" },
+      { id: "all", label: "全部情境" },
+      { id: "unmastered", label: "只練未熟" },
       ...(window.VIBE_SCENES || []).map((s) => ({ id: s.id, label: s.short })),
       { id: "starred", label: "★ 已收藏" }
     ];
-    mount.innerHTML = items
-      .map(
-        (it) => `
-        <button
-          type="button"
-          class="filter-chip ${ui.vibeScene === it.id ? "active" : ""}"
-          data-vibe-scene="${esc(it.id)}"
-        >
-          ${esc(it.label)}
-        </button>`
-      )
-      .join("");
+    mount.innerHTML = `
+      <select id="select-vibe-pack" class="mini-select" style="height: 34px; flex-shrink: 0;" aria-label="盲測單字包範圍">
+        ${packOptionsHtml}
+      </select>
+      ${items
+        .map(
+          (it) => `
+          <button
+            type="button"
+            class="filter-chip ${ui.vibeScene === it.id ? "active" : ""}"
+            data-vibe-scene="${esc(it.id)}"
+          >
+            ${esc(it.label)}
+          </button>`
+        )
+        .join("")}
+    `;
   }
 
   function renderVibeView() {
@@ -682,11 +1780,11 @@
     if (!pool.length) {
       mount.innerHTML = `
         <div class="paper-card" style="text-align: center; padding: 40px 20px;">
-          <p style="font-weight: 700; margin: 0 0 8px 0;">此分類目前還沒有收藏的語感卡</p>
+          <p style="font-weight: 700; margin: 0 0 8px 0;">此篩選範圍目前沒有符合的語感卡</p>
           <p style="font-size: 0.88rem; color: var(--ink-secondary); margin: 0 0 16px 0;">
-            你可以在練習時點擊右上角「☆ 收藏」，或切回全部職場情境開始盲測。
+            你可以切回「全部單字包／全部情境」，或先到「📦 闖關單字包」一包一包循序練習。
           </p>
-          <button type="button" class="primary-btn" id="btn-reset-vibe-scene">回到全部職場情境</button>
+          <button type="button" class="primary-btn" id="btn-reset-vibe-scene">重設篩選條件</button>
         </div>
       `;
       return;
@@ -747,6 +1845,7 @@
       <article class="paper-card">
         <div class="card-topbar">
           <div class="tag-group">
+            ${card.packNum ? `<span class="pack-num-pill">第 ${String(card.packNum).padStart(2, "0")} 包</span>` : ""}
             <span class="scene-tag">${esc(scene.name)}</span>
             <span class="context-tag">${esc(card.scenario?.contextTag || "真實語境")}</span>
             ${card.isCustom ? `<span class="tone-badge tone-dynamic">✨ AI 自建</span>` : ""}
@@ -787,6 +1886,13 @@
                 🔊 聽整句真實語氣
               </button>
               ${
+                !answered
+                  ? `<button type="button" class="icon-btn" id="btn-vibe-lifesaver">
+                      ${ui.vibeShowLifesaver ? "🙈 收起線索" : "🛟 看不懂句子？顯示中文線索"}
+                    </button>`
+                  : ""
+              }
+              ${
                 isBlurred
                   ? `<button type="button" class="icon-btn" id="btn-peek-sentence">👁️ 偷看文字</button>`
                   : ""
@@ -796,6 +1902,19 @@
               快速鍵：1-4 作答・空白鍵朗讀
             </span>
           </div>
+          ${
+            ui.vibeShowLifesaver && !answered
+              ? `<div class="lifesaver-box">
+                  🛟 <strong>底子救星：</strong>重點單字 <strong>${esc(card.word)} (${esc(
+                  card.pos || ""
+                )})</strong> 的基本意思是「<strong>${esc(
+                  card.zhDef || card.coreFeel
+                )}</strong>」，搭配語塊 <strong>${esc(
+                  card.chunks?.[0]?.en || card.word
+                )}</strong>（${esc(card.chunks?.[0]?.zh || "")}）。試試看選出這整句話的處境！
+                </div>`
+              : ""
+          }
         </div>
 
         <p class="vibe-question-label">
@@ -810,6 +1929,21 @@
   }
 
   // ==================== VIEW 1B: 經典翻面單字卡專區 (Classic Flashcards) ====================
+  function isOnFlashcardSurface() {
+    return (
+      ui.view === "flashcards" ||
+      (ui.view === "packs" && Boolean(ui.packs.activePackId) && ui.packs.step === "cards")
+    );
+  }
+
+  function rerenderFlashcardSurface() {
+    if (ui.view === "packs" && ui.packs.activePackId && ui.packs.step === "cards") {
+      renderPacksView();
+    } else {
+      renderFlashcardsView();
+    }
+  }
+
   function stopFlashcardAutoplay() {
     if (ui.fc.autoplayTimer) {
       clearTimeout(ui.fc.autoplayTimer);
@@ -819,6 +1953,23 @@
   }
 
   function getFilteredFlashcardPool() {
+    const activePackId =
+      ui.view === "packs" && ui.packs.activePackId && ui.packs.step === "cards"
+        ? ui.packs.activePackId
+        : ui.fc.packId;
+
+    if (activePackId && activePackId !== "all") {
+      const pack = getPackById(activePackId);
+      if (pack) {
+        return pack.cards.filter((c) => {
+          const lv = ui.fc.level;
+          if (lv === "unmastered") return state.srs[c.id]?.level !== "mastered";
+          if (lv === "starred") return Boolean(state.starred[c.id]);
+          return true;
+        });
+      }
+    }
+
     return getAllCards().filter((c) => {
       if (ui.fc.scene !== "all" && c.scene !== ui.fc.scene) return false;
       const lv = ui.fc.level;
@@ -865,7 +2016,7 @@
     ui.fc.showHint = false;
     ui.fc.spellInput = "";
     ui.fc.spellResult = null;
-    renderFlashcardsView();
+    rerenderFlashcardSurface();
     const card = getCurrentFlashcard();
     if (card && ui.fc.frontMode === "audio") {
       setTimeout(() => speakText(card.word), 80);
@@ -873,29 +2024,29 @@
   }
 
   function runAutoplayCycle() {
-    if (!ui.fc.autoplay || ui.view !== "flashcards") {
+    if (!ui.fc.autoplay || !isOnFlashcardSurface()) {
       stopFlashcardAutoplay();
       return;
     }
     const card = getCurrentFlashcard();
     if (!card) {
       stopFlashcardAutoplay();
-      renderFlashcardsView();
+      rerenderFlashcardSurface();
       return;
     }
 
     if (!ui.fc.flipped) {
       speakText(card.word);
       ui.fc.autoplayTimer = setTimeout(() => {
-        if (!ui.fc.autoplay || ui.view !== "flashcards") return;
+        if (!ui.fc.autoplay || !isOnFlashcardSurface()) return;
         ui.fc.flipped = true;
-        renderFlashcardsView();
+        rerenderFlashcardSurface();
         if (card.scenario?.sentence) {
           speakText(card.scenario.sentence);
         }
         const waitMs = Math.min(5500, Math.max(2800, (card.scenario?.sentence?.length || 40) * 58));
         ui.fc.autoplayTimer = setTimeout(() => {
-          if (!ui.fc.autoplay || ui.view !== "flashcards") return;
+          if (!ui.fc.autoplay || !isOnFlashcardSurface()) return;
           stepFlashcard(1);
           runAutoplayCycle();
         }, waitMs);
@@ -929,7 +2080,7 @@
         (t) => `
         <button
           type="button"
-          class="filter-chip ${ui.fc.level === t.id ? "active" : ""}"
+          class="filter-chip ${ui.fc.level === t.id && ui.fc.packId === "all" ? "active" : ""}"
           data-fc-level="${esc(t.id)}"
         >
           ${esc(t.label)}
@@ -938,17 +2089,31 @@
       .join("");
   }
 
-  function renderFlashcardsView() {
-    renderFlashcardLevelFilters();
-    const mount = document.getElementById("fc-stage-mount");
-    if (!mount) return;
-
+  function buildFlashcardStageHtml(opts) {
+    const inPackRoom = Boolean(opts && opts.inPackRoom);
     const card = getCurrentFlashcard();
     const total = ui.fc.deckIds.length;
+    const packs = getAllPacks();
 
-    const toolbarHtml = `
-      <div class="flashcard-toolbar">
-        <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+    const packSelectHtml = !inPackRoom
+      ? `
+        <select id="select-fc-pack" class="mini-select" style="height: 34px;" aria-label="選擇單字包">
+          <option value="all" ${ui.fc.packId === "all" ? "selected" : ""}>📦 全部單字包（自由篩選）</option>
+          ${packs
+            .map(
+              (p) =>
+                `<option value="${esc(p.id)}" ${ui.fc.packId === p.id ? "selected" : ""}>第 ${esc(
+                  p.labelNum
+                )} 包｜${esc(p.title)} (${p.cards.length}字)</option>`
+            )
+            .join("")}
+        </select>
+      `
+      : "";
+
+    const sceneSelectHtml =
+      !inPackRoom && ui.fc.packId === "all"
+        ? `
           <select id="select-fc-scene" class="mini-select" style="height: 34px;" aria-label="字卡情境篩選">
             <option value="all" ${ui.fc.scene === "all" ? "selected" : ""}>全部 6 大情境</option>
             ${(window.VIBE_SCENES || [])
@@ -960,6 +2125,14 @@
               )
               .join("")}
           </select>
+        `
+        : "";
+
+    const toolbarHtml = `
+      <div class="flashcard-toolbar">
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+          ${packSelectHtml}
+          ${sceneSelectHtml}
 
           <select id="select-fc-front-mode" class="mini-select" style="height: 34px;" aria-label="字卡正面模式">
             <option value="en-zh" ${ui.fc.frontMode === "en-zh" ? "selected" : ""}>正面：看英文想中文</option>
@@ -980,20 +2153,26 @@
           >
             ${ui.fc.autoplay ? "⏸ 停止連播" : "🎧 通勤連播"}
           </button>
-          <button
-            type="button"
-            class="icon-btn"
-            data-jump-ai-expand="1"
-            title="用 AI 自動擴充更多不重複新單字"
-          >
-            🚀 擴充新字
-          </button>
+          ${
+            inPackRoom
+              ? `<button type="button" class="icon-btn" data-pack-step="quiz" style="color: var(--brand-ink); border-color: var(--brand);">
+                  🎯 去測驗驗收 →
+                </button>`
+              : `<button
+                  type="button"
+                  class="icon-btn"
+                  data-jump-ai-expand="1"
+                  title="用 AI 自動擴充更多不重複新單字"
+                >
+                  🚀 擴充新字
+                </button>`
+          }
         </div>
       </div>
     `;
 
     if (!card) {
-      mount.innerHTML = `
+      return `
         ${toolbarHtml}
         <div class="paper-card" style="text-align: center; padding: 40px 20px;">
           <p style="font-weight: 800; font-size: 1.05rem; margin: 0 0 8px 0;">此篩選分類目前沒有字卡</p>
@@ -1001,7 +2180,7 @@
             ${
               ui.fc.level === "custom"
                 ? "你還沒有生成過 AI 擴充單字包，點擊下方按鈕就能一鍵自動補進全新多益單字！"
-                : "可以切換回「全部字卡」，或點「🚀 擴充新字」自動生成更多單字。"
+                : "可以切換回「全部字卡」，或到「📦 闖關單字包」按包循序練習。"
             }
           </p>
           <div style="display: flex; justify-content: center; gap: 10px; flex-wrap: wrap;">
@@ -1010,7 +2189,6 @@
           </div>
         </div>
       `;
-      return;
     }
 
     const posText = card.pos || "核心詞";
@@ -1023,7 +2201,6 @@
 
     let cardInnerHtml = "";
     if (!ui.fc.flipped) {
-      // FRONT OF CLASSIC FLASHCARD
       let centerContent = "";
       if (ui.fc.frontMode === "en-zh") {
         const hintChunk = card.chunks?.[0]?.en || "";
@@ -1076,7 +2253,6 @@
           }
         `;
       } else {
-        // Audio-only front
         centerContent = `
           <button
             type="button"
@@ -1121,11 +2297,10 @@
       cardInnerHtml = `
         <div class="fc-front-center">${centerContent}</div>
         <div class="fc-flip-hint">
-          點擊卡片任意處（或按空白鍵）翻看詞性家族、同義字與雙語例句 ↻
+          點擊卡片任意處（或按空白鍵）翻看中文意思、詞性家族、同義字與雙語例句 ↻
         </div>
       `;
     } else {
-      // BACK OF CLASSIC FLASHCARD (Complete Traditional Dictionary + Vibe Bridge)
       cardInnerHtml = `
         <div class="fc-back-body">
           <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
@@ -1209,7 +2384,7 @@
       `;
     }
 
-    mount.innerHTML = `
+    return `
       ${toolbarHtml}
 
       <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.8rem; color: var(--ink-secondary); margin-bottom: 6px;">
@@ -1217,8 +2392,8 @@
         <span>${
           !srs
             ? "狀態：尚未標記"
-            : srs.level === "mastered"
-            ? "狀態：⭕ 已記熟（排入長期複習）"
+            : isCardKnown(card.id)
+            ? "狀態：⭕ 已認識（排入複習曲線）"
             : "狀態：🌱 複習強化中"
         }</span>
       </div>
@@ -1234,6 +2409,7 @@
         >
           <div class="card-topbar" style="margin-bottom: 6px;">
             <div class="tag-group">
+              ${card.packNum ? `<span class="pack-num-pill">第 ${String(card.packNum).padStart(2, "0")} 包</span>` : ""}
               <span class="fc-level-pill ${lvClass}">TOEIC ${esc(lv)}+</span>
               <span class="scene-tag">${esc(getSceneMeta(card.scene).short)}</span>
               ${card.isCustom ? `<span class="tone-badge tone-dynamic">✨ AI 擴充</span>` : ""}
@@ -1269,6 +2445,13 @@
         支援手機左右滑動切卡 ｜ 電腦快捷鍵：空白鍵翻面・左右方向鍵切卡・數字 1 還不熟・數字 2 記熟了
       </p>
     `;
+  }
+
+  function renderFlashcardsView() {
+    renderFlashcardLevelFilters();
+    const mount = document.getElementById("fc-stage-mount");
+    if (!mount) return;
+    mount.innerHTML = buildFlashcardStageHtml({ inPackRoom: false });
   }
 
   // ==================== VIEW 2: 語塊順口練 (Chunk Flow) ====================
@@ -2862,6 +4045,10 @@ ${
         if (incoming.srs && typeof incoming.srs === "object") state.srs = incoming.srs;
         if (incoming.starred && typeof incoming.starred === "object") state.starred = incoming.starred;
         if (incoming.dailyLog && typeof incoming.dailyLog === "object") state.dailyLog = incoming.dailyLog;
+        if (incoming.packProgress && typeof incoming.packProgress === "object") {
+          state.packProgress = incoming.packProgress;
+        }
+        if (typeof incoming.lastPackId === "string") state.lastPackId = incoming.lastPackId;
         saveState();
         updateGlobalStats();
         renderActiveView();
@@ -2876,19 +4063,23 @@ ${
 
   // ==================== Navigation & View Router ====================
   function switchView(viewName) {
-    const valid = ["vibe", "chunks", "flashcards", "atlas", "srs", "coach"];
-    const nextView = valid.includes(viewName) ? viewName : "vibe";
-    if (ui.view === "flashcards" && nextView !== "flashcards") {
-      ui.fc.autoplay = false;
-      stopFlashcardAutoplay();
+    const valid = ["packs", "vibe", "chunks", "flashcards", "atlas", "srs", "coach"];
+    const nextView = valid.includes(viewName) ? viewName : "packs";
+
+    stopFlashcardAutoplay();
+    stopPackListWalkthrough();
+
+    if (ui.view === "packs" && nextView === "packs") {
+      ui.packs.activePackId = null;
     }
     ui.view = nextView;
 
     document.querySelectorAll(".view-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `view-${ui.view}`);
     });
+    const navKey = ui.view === "chunks" ? "vibe" : ui.view;
     document.querySelectorAll("[data-view]").forEach((tab) => {
-      tab.classList.toggle("active", tab.getAttribute("data-view") === ui.view);
+      tab.classList.toggle("active", tab.getAttribute("data-view") === navKey);
     });
 
     renderActiveView();
@@ -2897,7 +4088,8 @@ ${
 
   function renderActiveView() {
     updateGlobalStats();
-    if (ui.view === "vibe") renderVibeView();
+    if (ui.view === "packs") renderPacksView();
+    else if (ui.view === "vibe") renderVibeView();
     else if (ui.view === "chunks") renderChunksView();
     else if (ui.view === "flashcards") renderFlashcardsView();
     else if (ui.view === "atlas") renderAtlasView();
@@ -2917,7 +4109,7 @@ ${
       return;
     }
     ui.fc.spellResult = typed === String(card.word).trim().toLowerCase() ? "ok" : "miss";
-    renderFlashcardsView();
+    rerenderFlashcardSurface();
     if (ui.fc.spellResult === "ok") speakText(card.word);
   }
 
@@ -2948,19 +4140,165 @@ ${
       const homeLink = target.closest("#brand-home-link");
       if (homeLink) {
         e.preventDefault();
-        switchView("vibe");
+        ui.packs.activePackId = null;
+        switchView("packs");
         return;
       }
 
-      // ---------- Classic Flashcards ----------
+      // Unified Drill Switcher (Vibe Check <-> Chunk Flow)
+      const drillBtn = target.closest("[data-drill-switch]");
+      if (drillBtn) {
+        const mode = drillBtn.getAttribute("data-drill-switch");
+        if (mode === "vibe") {
+          switchView("vibe");
+        } else if (mode === "chunks-collocation") {
+          ui.chunkMode = "collocation";
+          pickNextChunkCard(null);
+          switchView("chunks");
+        } else if (mode === "chunks-ear") {
+          ui.chunkMode = "ear";
+          pickNextChunkCard(null);
+          switchView("chunks");
+        }
+        return;
+      }
+
+      // ---------- Guided Packs Roadmap & 3-Step Study Room ----------
+      const stageFilterBtn = target.closest("[data-pack-stage-filter]");
+      if (stageFilterBtn) {
+        ui.packs.stageFilter = stageFilterBtn.getAttribute("data-pack-stage-filter");
+        renderPacksView();
+        return;
+      }
+
+      const openPackBtn = target.closest("[data-open-pack]");
+      if (openPackBtn) {
+        openPackRoom(openPackBtn.getAttribute("data-open-pack"), "list");
+        return;
+      }
+
+      if (target.closest("#btn-pack-back-map") || target.closest("#btn-pack-back-map-finish")) {
+        stopPackListWalkthrough();
+        stopFlashcardAutoplay();
+        ui.packs.activePackId = null;
+        renderPacksView();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+
+      const packStepBtn = target.closest("[data-pack-step]");
+      if (packStepBtn && ui.packs.activePackId) {
+        const nextStep = packStepBtn.getAttribute("data-pack-step");
+        stopPackListWalkthrough();
+        stopFlashcardAutoplay();
+        ui.packs.step = nextStep;
+        if (nextStep === "cards") {
+          syncFlashcardsToPack(ui.packs.activePackId);
+        } else if (nextStep === "quiz") {
+          const p = getPackById(ui.packs.activePackId);
+          if (p) startPackQuiz(p, ui.packs.quiz.mode);
+        }
+        renderPacksView();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+
+      if (target.closest("#btn-pack-walkthrough")) {
+        if (ui.packs.listWalkActive) {
+          stopPackListWalkthrough();
+          renderPacksView();
+          showToast("已停止整包連聽");
+        } else {
+          ui.packs.listWalkActive = true;
+          ui.packs.listWalkIdx = -1;
+          showToast("🎧 開始依序朗讀本包單字...");
+          runPackListWalkthrough();
+        }
+        return;
+      }
+
+      if (target.closest("#btn-pack-toggle-mask")) {
+        ui.packs.maskZh = !ui.packs.maskZh;
+        ui.packs.revealedIds = {};
+        renderPacksView();
+        return;
+      }
+
+      const peekZhBtn = target.closest("[data-pack-peek-zh]");
+      if (peekZhBtn) {
+        const cid = peekZhBtn.getAttribute("data-pack-peek-zh");
+        ui.packs.revealedIds[cid] = true;
+        renderPacksView();
+        return;
+      }
+
+      const toggleKnowBtn = target.closest("[data-pack-toggle-know]");
+      if (toggleKnowBtn) {
+        const cid = toggleKnowBtn.getAttribute("data-pack-toggle-know");
+        const known = isCardKnown(cid);
+        recordSrsRating(cid, known ? "again" : "good", !known);
+        renderPacksView();
+        showToast(known ? "已改為待加強複習" : "⭕ 已標記認識！");
+        return;
+      }
+
+      const packQuizModeBtn = target.closest("[data-pack-quiz-mode]");
+      if (packQuizModeBtn) {
+        const m = packQuizModeBtn.getAttribute("data-pack-quiz-mode");
+        const p = getPackById(ui.packs.activePackId);
+        if (p) {
+          startPackQuiz(p, m);
+          renderPacksView();
+        }
+        return;
+      }
+
+      if (target.closest("#btn-pack-quiz-restart") || target.closest("#btn-pack-quiz-restart-bottom")) {
+        const p = getPackById(ui.packs.activePackId);
+        if (p) {
+          startPackQuiz(p, ui.packs.quiz.mode);
+          renderPacksView();
+        }
+        return;
+      }
+
+      if (target.closest("#btn-pack-quiz-retry-wrong")) {
+        const p = getPackById(ui.packs.activePackId);
+        if (p && ui.packs.quiz.wrongIds.length) {
+          startPackQuiz(p, ui.packs.quiz.mode, ui.packs.quiz.wrongIds.slice());
+          renderPacksView();
+        }
+        return;
+      }
+
+      if (target.closest("#btn-pack-quiz-hint")) {
+        ui.packs.quiz.showHint = !ui.packs.quiz.showHint;
+        renderPacksView();
+        return;
+      }
+
+      const packQuizPick = target.closest("[data-pack-quiz-pick]");
+      if (packQuizPick) {
+        answerPackQuizOption(Number(packQuizPick.getAttribute("data-pack-quiz-pick")));
+        return;
+      }
+
+      if (target.closest("#btn-pack-quiz-next")) {
+        nextPackQuizQuestion();
+        return;
+      }
+
+      // ---------- Classic Flashcards (Standalone & Pack Step 2) ----------
       const fcLevelBtn = target.closest("[data-fc-level]");
       if (fcLevelBtn) {
+        ui.fc.packId = "all";
         ui.fc.level = fcLevelBtn.getAttribute("data-fc-level");
         rebuildFlashcardDeck(false);
         renderFlashcardsView();
         return;
       }
       if (target.closest("#btn-fc-reset-filters")) {
+        ui.fc.packId = "all";
         ui.fc.level = "all";
         ui.fc.scene = "all";
         rebuildFlashcardDeck(false);
@@ -2969,19 +4307,19 @@ ${
       }
       if (target.closest("#btn-fc-shuffle")) {
         rebuildFlashcardDeck(true);
-        renderFlashcardsView();
+        rerenderFlashcardSurface();
         showToast("🔀 已洗牌");
         return;
       }
       if (target.closest("#btn-fc-autoplay")) {
         if (ui.fc.autoplay) {
           stopFlashcardAutoplay();
-          renderFlashcardsView();
+          rerenderFlashcardSurface();
           showToast("已停止通勤連播");
         } else {
           ui.fc.autoplay = true;
           ui.fc.flipped = false;
-          renderFlashcardsView();
+          rerenderFlashcardSurface();
           showToast("🎧 通勤連播開始：唸單字 → 翻面唸例句 → 下一張");
           runAutoplayCycle();
         }
@@ -2989,7 +4327,7 @@ ${
       }
       if (target.closest("#btn-fc-hint")) {
         ui.fc.showHint = !ui.fc.showHint;
-        renderFlashcardsView();
+        rerenderFlashcardSurface();
         return;
       }
       if (target.closest("#btn-fc-check-spell")) {
@@ -3018,7 +4356,7 @@ ${
         !target.closest("button, input, select, textarea, a, [data-no-flip]")
       ) {
         ui.fc.flipped = !ui.fc.flipped;
-        renderFlashcardsView();
+        rerenderFlashcardSurface();
         if (ui.fc.flipped) {
           const card = getCurrentFlashcard();
           if (card && ui.fc.frontMode !== "en-zh") speakText(card.word);
@@ -3036,6 +4374,7 @@ ${
         return;
       }
       if (target.closest("#btn-study-pack-fc")) {
+        ui.fc.packId = "all";
         ui.fc.level = "custom";
         ui.fc.scene = "all";
         rebuildFlashcardDeck(false);
@@ -3046,6 +4385,7 @@ ${
       if (jumpFcBtn) {
         const cid = jumpFcBtn.getAttribute("data-jump-flashcard");
         closeWordModal();
+        ui.fc.packId = "all";
         ui.fc.level = "all";
         ui.fc.scene = "all";
         rebuildFlashcardDeck(false);
@@ -3092,6 +4432,7 @@ ${
       if (jumpBtn) {
         const cid = jumpBtn.getAttribute("data-jump-vibe");
         closeWordModal();
+        ui.vibePackId = "all";
         ui.vibeScene = "all";
         loadVibeCard(cid);
         switchView("vibe");
@@ -3108,8 +4449,15 @@ ${
       }
 
       if (target.closest("#btn-reset-vibe-scene")) {
+        ui.vibePackId = "all";
         ui.vibeScene = "all";
         ui.vibeCurrentId = null;
+        renderVibeView();
+        return;
+      }
+
+      if (target.closest("#btn-vibe-lifesaver")) {
+        ui.vibeShowLifesaver = !ui.vibeShowLifesaver;
         renderVibeView();
         return;
       }
@@ -3412,6 +4760,17 @@ ${
         ui.atlasLevelFilter = e.target.value;
         renderAtlasView();
       }
+      if (e.target && e.target.id === "select-vibe-pack") {
+        ui.vibePackId = e.target.value;
+        ui.vibeCurrentId = null;
+        renderVibeView();
+      }
+      if (e.target && e.target.id === "select-fc-pack") {
+        ui.fc.packId = e.target.value;
+        ui.fc.level = "all";
+        rebuildFlashcardDeck(false);
+        renderFlashcardsView();
+      }
       if (e.target && e.target.id === "select-fc-scene") {
         ui.fc.scene = e.target.value;
         rebuildFlashcardDeck(false);
@@ -3422,7 +4781,7 @@ ${
         ui.fc.flipped = false;
         ui.fc.spellInput = "";
         ui.fc.spellResult = null;
-        renderFlashcardsView();
+        rerenderFlashcardSurface();
         if (ui.fc.frontMode === "audio") {
           const card = getCurrentFlashcard();
           if (card) speakText(card.word);
@@ -3449,12 +4808,13 @@ ${
         closeSettingsModal();
         return;
       }
-      if (ui.view === "flashcards") {
-        if (document.querySelector(".modal-backdrop.open")) return;
+      if (document.querySelector(".modal-backdrop.open")) return;
+
+      if (isOnFlashcardSurface()) {
         if (e.code === "Space") {
           e.preventDefault();
           ui.fc.flipped = !ui.fc.flipped;
-          renderFlashcardsView();
+          rerenderFlashcardSurface();
         } else if (e.key === "ArrowLeft") {
           stepFlashcard(-1);
         } else if (e.key === "ArrowRight") {
@@ -3466,6 +4826,20 @@ ${
         }
         return;
       }
+
+      if (ui.view === "packs" && ui.packs.activePackId && ui.packs.step === "quiz") {
+        const qState = ui.packs.quiz;
+        if (!qState.finished) {
+          if (["1", "2", "3", "4"].includes(e.key) && qState.chosenIdx === null) {
+            answerPackQuizOption(Number(e.key) - 1);
+          } else if ((e.key === "Enter" || e.code === "Space") && qState.chosenIdx !== null) {
+            e.preventDefault();
+            nextPackQuizQuestion();
+          }
+        }
+        return;
+      }
+
       if (ui.view === "vibe") {
         if (["1", "2", "3", "4"].includes(e.key) && ui.vibeChosenOrigIdx === null) {
           const idx = Number(e.key) - 1;
@@ -3484,13 +4858,13 @@ ${
       }
     });
 
-    // Mobile swipe for flashcards
+    // Mobile swipe for flashcards (Standalone & Pack Step 2)
     let fcTouchX = null;
     let fcTouchY = null;
     document.addEventListener(
       "touchstart",
       (e) => {
-        if (ui.view !== "flashcards" || !e.target.closest?.("#fc-stage-mount")) return;
+        if (!isOnFlashcardSurface() || !e.target.closest?.(".fc-stage-wrapper")) return;
         fcTouchX = e.touches[0].clientX;
         fcTouchY = e.touches[0].clientY;
       },
@@ -3520,7 +4894,7 @@ ${
     });
   }
 
-  const APP_BUILD = "20261216v3";
+  const APP_BUILD = "20261217v4";
 
   // ==================== Initialize App ====================
   function init() {

@@ -23,39 +23,39 @@
     href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261216v3" />
+  <link rel="stylesheet" href="./styles.css?v=20261217v4" />
 </head>
 <body>
   <!-- ==================== Top Sticky Header ==================== -->
   <header class="top-header">
     <div class="header-inner">
-      <a href="#vibe" class="brand-lockup" id="brand-home-link">
+      <a href="#packs" class="brand-lockup" id="brand-home-link">
         <img src="./icons/icon-192.png" alt="TOEIC Vibe Logo" class="brand-logo" />
         <div class="brand-titles">
           <h1 class="brand-name">TOEIC Vibe</h1>
-          <span class="brand-tagline">語感直覺・零詞性死背</span>
+          <span class="brand-tagline">分組闖關・零基礎也不迷路</span>
         </div>
       </a>
 
       <nav class="desktop-nav" aria-label="主要學習模式">
-        <button type="button" class="nav-tab active" data-view="vibe" id="nav-desktop-vibe">
-          情境盲測
+        <button type="button" class="nav-tab active" data-view="packs" id="nav-desktop-packs">
+          📦 闖關單字包
         </button>
         <button type="button" class="nav-tab" data-view="flashcards" id="nav-desktop-flashcards">
           經典字卡
         </button>
-        <button type="button" class="nav-tab" data-view="chunks" id="nav-desktop-chunks">
-          語塊順口練
+        <button type="button" class="nav-tab" data-view="vibe" id="nav-desktop-vibe">
+          語感實戰
         </button>
         <button type="button" class="nav-tab" data-view="atlas" id="nav-desktop-atlas">
-          語氣座標字庫
+          座標字庫
         </button>
         <button type="button" class="nav-tab" data-view="srs" id="nav-desktop-srs">
           記憶喚醒
           <span class="nav-badge" id="desktop-due-badge">0</span>
         </button>
         <button type="button" class="nav-tab" data-view="coach" id="nav-desktop-coach">
-          AI 擴充 &amp; 微差
+          AI 擴充
         </button>
       </nav>
 
@@ -97,6 +97,10 @@
     <div class="status-strip" aria-label="學習狀態與發音設定">
       <div class="status-metrics">
         <div class="metric-item">
+          <span>闖關進度</span>
+          <span class="metric-num" id="stat-packs-count">0 / 18 包</span>
+        </div>
+        <div class="metric-item">
           <span>已內化字庫</span>
           <span class="metric-num" id="stat-mastered-count">0 / 180</span>
         </div>
@@ -124,8 +128,24 @@
       </div>
     </div>
 
+    <!-- ==================== VIEW 0: 循序漸進闖關單字包 (Guided Packs) ==================== -->
+    <section class="view-panel active" id="view-packs" aria-labelledby="nav-desktop-packs">
+      <div id="packs-stage-mount"></div>
+    </section>
+
     <!-- ==================== VIEW 1: 情境氣場盲測 (Vibe Check) ==================== -->
-    <section class="view-panel active" id="view-vibe" aria-labelledby="nav-desktop-vibe">
+    <section class="view-panel" id="view-vibe" aria-labelledby="nav-desktop-vibe">
+      <div class="segmented-bar" role="tablist" aria-label="語感實戰練習模式">
+        <button type="button" class="seg-btn active" data-drill-switch="vibe">
+          ⚡ 情境句子盲測
+        </button>
+        <button type="button" class="seg-btn" data-drill-switch="chunks-collocation">
+          🗣️ 順口語塊 vs. 中式陷阱
+        </button>
+        <button type="button" class="seg-btn" data-drill-switch="chunks-ear">
+          🎧 純盲聽抓氣場
+        </button>
+      </div>
       <div class="filter-scroll" id="vibe-scene-filters" role="tablist" aria-label="職場情境篩選"></div>
       <div id="vibe-card-mount"></div>
     </section>
@@ -137,14 +157,17 @@
     </section>
 
     <!-- ==================== VIEW 2: 語塊順口練 (Chunk Flow) ==================== -->
-    <section class="view-panel" id="view-chunks" aria-labelledby="nav-desktop-chunks">
+    <section class="view-panel" id="view-chunks" aria-labelledby="nav-desktop-vibe">
       <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
-        <div class="segmented-bar" role="tablist" aria-label="語塊練習子模式">
+        <div class="segmented-bar" role="tablist" aria-label="語感實戰練習模式">
+          <button type="button" class="seg-btn" data-drill-switch="vibe">
+            ⚡ 情境句子盲測
+          </button>
           <button type="button" class="seg-btn active" data-chunk-mode="collocation" id="btn-chunk-mode-collocation">
-            老外順口搭檔 vs. 中式陷阱
+            🗣️ 順口語塊 vs. 中式陷阱
           </button>
           <button type="button" class="seg-btn" data-chunk-mode="ear" id="btn-chunk-mode-ear">
-            純盲聽抓氣場
+            🎧 純盲聽抓氣場
           </button>
         </div>
         <span style="font-size: 0.82rem; color: var(--ink-muted); margin-bottom: 14px;">
@@ -234,11 +257,13 @@
 
   <!-- ==================== Mobile Fixed Bottom Navigation ==================== -->
   <nav class="mobile-nav six-tabs" aria-label="行動版主選單">
-    <button type="button" class="mobile-tab active" data-view="vibe" id="nav-mobile-vibe">
+    <button type="button" class="mobile-tab active" data-view="packs" id="nav-mobile-packs">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>
+        <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+        <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+        <line x1="12" y1="22.08" x2="12" y2="12"></line>
       </svg>
-      <span>盲測</span>
+      <span>闖關</span>
     </button>
     <button type="button" class="mobile-tab" data-view="flashcards" id="nav-mobile-flashcards">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
@@ -248,20 +273,18 @@
       </svg>
       <span>字卡</span>
     </button>
-    <button type="button" class="mobile-tab" data-view="chunks" id="nav-mobile-chunks">
+    <button type="button" class="mobile-tab" data-view="vibe" id="nav-mobile-vibe">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M9 18V5l12-2v13"></path>
-        <circle cx="6" cy="18" r="3"></circle>
-        <circle cx="18" cy="16" r="3"></circle>
+        <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>
       </svg>
-      <span>語塊</span>
+      <span>實戰</span>
     </button>
     <button type="button" class="mobile-tab" data-view="atlas" id="nav-mobile-atlas">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="12" r="10"></circle>
         <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>
       </svg>
-      <span>座標</span>
+      <span>字庫</span>
     </button>
     <button type="button" class="mobile-tab" data-view="srs" id="nav-mobile-srs">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
@@ -293,7 +316,7 @@
       </div>
 
       <p style="font-size: 0.86rem; color: var(--ink-secondary); margin-top: 0;">
-        內建 <strong>180 張多益核心單字卡</strong>（同時支援「經典翻面字卡」與「語感盲測／座標」）、多國語音朗讀與 SRS 記憶曲線皆可 <strong>100% 免費離線使用</strong>。選填免費 Gemini API Key 後，更可一鍵無限自動擴充全新單字包！
+        內建 <strong>18 組循序漸進闖關單字包（共 180 字，每組 10 字）</strong>，從零基礎破冰一路帶到高分進階，所有語音朗讀與 SRS 記憶曲線皆可 <strong>100% 免費離線使用</strong>。選填免費 Gemini API Key 後，還能一鍵擴充新單字包！
       </p>
 
       <div class="form-field">
@@ -328,7 +351,7 @@
 
       <h3 style="font-size: 0.95rem; font-weight: 800; margin: 0 0 8px 0;">學習進度與自建字庫備份</h3>
       <p style="font-size: 0.82rem; color: var(--ink-secondary); margin: 0 0 12px 0;">
-        一鍵匯出 `.json` 備份檔，換手機或換電腦也能無縫接續你的 SRS 記憶曲線與 AI 擴充字庫。
+        一鍵匯出 `.json` 備份檔，換手機或換電腦也能無縫接續你的闖關進度、SRS 記憶曲線與 AI 擴充字庫。
       </p>
       <div style="display: flex; gap: 8px; flex-wrap: wrap;">
         <button type="button" class="secondary-btn" id="btn-export-backup">匯出學習紀錄 (.json)</button>
@@ -339,15 +362,15 @@
         <button type="button" class="secondary-btn" id="btn-force-update-pwa">🔄 強制檢查更新（清除快取）</button>
       </div>
       <div style="font-size: 0.75rem; color: var(--ink-secondary); margin-top: 12px;">
-        目前版本：v2.1（內建 180 字雙模字卡＋通勤連播＋AI 擴充包）
+        目前版本：v2.2（18 組分包闖關地圖＋零基礎三步驟帶練＋入門認字測驗）
       </div>
     </div>
   </div>
 
   <div class="toast-banner" id="toast-banner" role="status" aria-live="polite"></div>
 
-  <script src="./data.js?v=20261216v3"></script>
-  <script src="./data_extra.js?v=20261216v3"></script>
-  <script src="./app.js?v=20261216v3"></script>
+  <script src="./data.js?v=20261217v4"></script>
+  <script src="./data_extra.js?v=20261217v4"></script>
+  <script src="./app.js?v=20261217v4"></script>
 </body>
 </html>

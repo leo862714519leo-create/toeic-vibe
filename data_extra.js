@@ -2469,4 +2469,217 @@
       window.EXTRA_VIBE_CARDS_2 || []
     );
   }
+
+  // ==================== Structured 10-Word Guided Packs (18 Packs = 180 Words) ====================
+  window.VIBE_PACK_STAGES = [
+    {
+      id: "stage-1",
+      badge: "🌱 第一階段・零基礎破冰",
+      title: "生活與辦公生存包（第 01～05 包）",
+      subtitle: "荒廢很久、看什麼都不熟？從這裡開始！每包只有 10 個最生活化、畫面感最強的基礎字，3 分鐘就能無痛搞定一包。",
+      levelTag: "600+ 入門必背"
+    },
+    {
+      id: "stage-2",
+      badge: "🌿 第二階段・職場實戰主力",
+      title: "多益常考核心包（第 06～13 包）",
+      subtitle: "把辦公室信件、開會進度、飯店差旅與報帳預算拆成 8 個小主題包，一包一包穩穩吃下來。",
+      levelTag: "750+ 商務主力"
+    },
+    {
+      id: "stage-3",
+      badge: "🌳 第三階段・高分進階挑戰",
+      title: "正式公文與談判包（第 14～18 包）",
+      subtitle: "前面底子穩了再來挑戰！專門攻克正式合約、危機止血與高階談判的高分關鍵字。",
+      levelTag: "860+ 金色進階"
+    }
+  ];
+
+  window.VIBE_PACKS = [
+    // Stage 1: 600+ Foundation (Packs 1 - 5)
+    {
+      id: "pack-01",
+      num: 1,
+      stageId: "stage-1",
+      level: "600",
+      title: "出門搭車、機場與訂房必備",
+      desc: "搭飛機、坐接駁車、飯店訂位最常碰到的 10 個生活救命字，第一包先找回信心！",
+      cardIds: ["v152", "v155", "v143", "v149", "v150", "v148", "v158", "v145", "v157", "v156"]
+    },
+    {
+      id: "pack-02",
+      num: 2,
+      stageId: "stage-1",
+      level: "600",
+      title: "Email 每天都會看到的基礎字",
+      desc: "收發信件必出現的「緊急、附件、通知、詢問、釐清」，看完馬上看得懂信件開頭與結尾。",
+      cardIds: ["v100", "v84", "v83", "v93", "v96", "v95", "v20", "v18", "v94", "v89"]
+    },
+    {
+      id: "pack-03",
+      num: 3,
+      stageId: "stage-1",
+      level: "600",
+      title: "日常工作進度與團隊合作",
+      desc: "交件死線、修改草稿、團隊合作、翻修裝潢，辦公室天天掛在嘴邊的實用動作。",
+      cardIds: ["v166", "v174", "v178", "v171", "v172", "v162", "v179", "v167", "v46", "v141"]
+    },
+    {
+      id: "pack-04",
+      num: 4,
+      stageId: "stage-1",
+      level: "600",
+      title: "買賣報價、帳單與續約常識",
+      desc: "買得起、估價單、請款發票、廠商報價、到期與續約，跟錢有關的最基本常識字。",
+      cardIds: ["v122", "v129", "v134", "v138", "v132", "v75", "v80", "v76", "v66", "v69"]
+    },
+    {
+      id: "pack-05",
+      num: 5,
+      stageId: "stage-1",
+      level: "600",
+      title: "包裹退換、缺貨與延期公告",
+      desc: "易碎品、瑕疵故障、保固期、逾期、改期與缺貨召回，客服與公告最愛考的一組！",
+      cardIds: ["v109", "v105", "v120", "v114", "v116", "v119", "v117", "v49", "v65", "v68"]
+    },
+
+    // Stage 2: 750+ Core Workplace (Packs 6 - 13)
+    {
+      id: "pack-06",
+      num: 6,
+      stageId: "stage-2",
+      level: "750",
+      title: "飯店住宿、活動會場與免費招待",
+      desc: "免費招待早餐、行程表、會場地點、空房率與便利設施，出差與辦活動必備組。",
+      cardIds: ["v41", "v42", "v160", "v159", "v50", "v142", "v144", "v153", "v44", "v43"]
+    },
+    {
+      id: "pack-07",
+      num: 7,
+      stageId: "stage-2",
+      level: "750",
+      title: "路況改道、資格門檻與客戶接待",
+      desc: "塞車繞道、符合資格、免除義務、收件人與確認收信，廣播與客戶通知超常考。",
+      cardIds: ["v147", "v151", "v154", "v48", "v47", "v45", "v91", "v98", "v81", "v11"]
+    },
+    {
+      id: "pack-08",
+      num: 8,
+      stageId: "stage-2",
+      level: "750",
+      title: "職場溝通、表揚與遵守規範",
+      desc: "公開表揚、簡明扼要、遵守規定、強制必修與排定優先順序，主管開會高頻字。",
+      cardIds: ["v86", "v88", "v92", "v87", "v17", "v52", "v161", "v176", "v177", "v180"]
+    },
+    {
+      id: "pack-09",
+      num: 9,
+      stageId: "stage-2",
+      level: "750",
+      title: "專案規劃、評選標準與里程碑",
+      desc: "切實可行、精簡流程、授權交辦、評量標準與重大里程碑，專案管理一整套打包。",
+      cardIds: ["v53", "v54", "v56", "v59", "v60", "v163", "v165", "v168", "v170", "v175"]
+    },
+    {
+      id: "pack-10",
+      num: 10,
+      stageId: "stage-2",
+      level: "750",
+      title: "審核進度、提案與合約基本條款",
+      desc: "待審核、暫定計畫、推銷提案、留住老客戶、達成共識與修改條款。",
+      cardIds: ["v173", "v164", "v02", "v72", "v06", "v77", "v63", "v61", "v62", "v71"]
+    },
+    {
+      id: "pack-11",
+      num: 11,
+      stageId: "stage-2",
+      level: "750",
+      title: "合約效力、設備故障與停電搶修",
+      desc: "法律約束力、解約、機器失靈、停電斷網、產線叫停與緊急疏散賠償。",
+      cardIds: ["v10", "v78", "v111", "v113", "v110", "v106", "v103", "v108", "v107", "v104"]
+    },
+    {
+      id: "pack-12",
+      num: 12,
+      stageId: "stage-2",
+      level: "750",
+      title: "貨物狀態、報銷預算與分期獎金",
+      desc: "完好無損、過時淘汰、缺貨待補、代墊報銷、撥出預算、分期付款與補助誘因。",
+      cardIds: ["v27", "v28", "v29", "v30", "v31", "v34", "v130", "v133", "v40", "v139"]
+    },
+    {
+      id: "pack-13",
+      num: 13,
+      stageId: "stage-2",
+      level: "750",
+      title: "業績達標、查帳股利與損益波動",
+      desc: "業績配額、突破目標、預估營收、上下波動、抵銷虧損、赤字與財務查帳。",
+      cardIds: ["v137", "v140", "v136", "v38", "v35", "v33", "v126", "v124", "v128", "v131"]
+    },
+
+    // Stage 3: 860+ Advanced Mastery (Packs 14 - 18)
+    {
+      id: "pack-14",
+      num: 14,
+      stageId: "stage-3",
+      level: "860",
+      title: "商務禮儀、聯絡窗口與正式通報",
+      desc: "加快出貨、擔任對接窗口、建立默契交情、誠摯邀請、一再重申與正式通報。",
+      cardIds: ["v12", "v13", "v19", "v90", "v85", "v99", "v82", "v97", "v14", "v146"]
+    },
+    {
+      id: "pack-15",
+      num: 15,
+      stageId: "stage-3",
+      level: "860",
+      title: "裁量權限、嚴格把關與細心審查",
+      desc: "主動徵求、自行裁量權、先決門檻、極度嚴苛、放大鏡細查與抗壓回彈。",
+      cardIds: ["v15", "v16", "v57", "v51", "v55", "v169", "v58", "v115", "v118", "v102"]
+    },
+    {
+      id: "pack-16",
+      num: 16,
+      stageId: "stage-3",
+      level: "860",
+      title: "危機止血、帳目落差與糾正疏失",
+      desc: "帳目落差、應變備案、減輕衝擊、導正疏失、迫在眉睫與股價垂直暴跌。",
+      cardIds: ["v21", "v22", "v23", "v24", "v25", "v26", "v101", "v112", "v32", "v36"]
+    },
+    {
+      id: "pack-17",
+      num: 17,
+      stageId: "stage-3",
+      level: "860",
+      title: "管銷成本、折舊鑑價與利息累積",
+      desc: "日常固定開銷、象徵性收費、代扣款項、利息自動累積、資產折舊與大宗採購。",
+      cardIds: ["v135", "v37", "v39", "v121", "v127", "v123", "v125", "v73", "v04", "v07"]
+    },
+    {
+      id: "pack-18",
+      num: 18,
+      stageId: "stage-3",
+      level: "860",
+      title: "高階談判籌碼、讓步免除與合約條文",
+      desc: "破例免收費用、妥協讓步、談判籌碼、雙向互惠、全票通過、合約載明與違約沒收。",
+      cardIds: ["v01", "v03", "v08", "v09", "v64", "v74", "v79", "v05", "v67", "v70"]
+    }
+  ];
+
+  // Stamp packId and packNum directly onto built-in cards for fast filtering
+  if (Array.isArray(window.VIBE_CARDS)) {
+    const cardToPack = new Map();
+    window.VIBE_PACKS.forEach((p) => {
+      p.cardIds.forEach((cid, idx) => {
+        cardToPack.set(cid, { packId: p.id, packNum: p.num, packOrder: idx });
+      });
+    });
+    window.VIBE_CARDS.forEach((card) => {
+      const meta = cardToPack.get(card.id);
+      if (meta) {
+        card.packId = meta.packId;
+        card.packNum = meta.packNum;
+        card.packOrder = meta.packOrder;
+      }
+    });
+  }
 })();
