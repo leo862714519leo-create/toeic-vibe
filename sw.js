@@ -1,4 +1,4 @@
-const SW_BUILD = "20261217v4";
+const SW_BUILD = "20261221v5";
 const CACHE_NAME = `toeic-vibe-pwa-${SW_BUILD}`;
 const PRECACHE_ASSETS = [
   "./",

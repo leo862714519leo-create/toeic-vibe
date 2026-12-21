@@ -145,6 +145,9 @@
     vibeChosenOrigIdx: null,
     vibePeeked: false,
     vibeShowLifesaver: false,
+    vibeStartedAt: 0,
+    vibeUsedHint: false,
+    vibeAutoSrs: null,
 
     chunkMode: "collocation", // 'collocation' | 'ear'
     chunkCurrentId: null,
@@ -197,10 +200,14 @@
 
     srsSession: {
       active: false,
-      queue: [], // [{ cardId, format: 'vibe' | 'chunk' }]
+      queue: [], // [{ cardId, format: 'basic' | 'vibe' | 'chunk' }]
       index: 0,
       optionsShuffled: [],
-      chosenIdx: null
+      chosenIdx: null,
+      startedAt: 0,
+      showHint: false,
+      usedHint: false,
+      autoSrs: null
     },
 
     coachTab: "expand",
@@ -378,6 +385,115 @@
     state.dailyLog[tk] = (state.dailyLog[tk] || 0) + 1;
     saveState();
     updateGlobalStats();
+  }
+
+  function autoGradeAndRecordSrs(cardId, attempt) {
+    const wasCorrect = Boolean(attempt && attempt.wasCorrect);
+    const usedHint = Boolean(attempt && attempt.usedHint);
+    const elapsedMs = Math.max(0, Number(attempt && attempt.elapsedMs) || 0);
+    const prev = getCardSrs(cardId);
+    const intervals = previewNextIntervals(cardId);
+
+    let grade = "good";
+    let label = "穩定答對";
+    let nextLabel = intervals.good;
+    let reason = `系統已依答對表現自動排入 ${intervals.good}後複習`;
+
+    if (!wasCorrect) {
+      grade = "again";
+      label = "答錯需加強";
+      nextLabel = intervals.again;
+      reason = "不用自己選難度，系統已自動排入 1 分鐘後優先幫你重練";
+    } else if (usedHint) {
+      grade = "hard";
+      label = "有看線索答對";
+      nextLabel = intervals.hard;
+      reason = "剛才有參考線索，系統自動排在 12 小時後再幫你確認一次";
+    } else if (elapsedMs > 22000 && elapsedMs < 180000) {
+      grade = "hard";
+      label = "回想較久答對";
+      nextLabel = intervals.hard;
+      reason = "思考時間稍長，系統自動排在 12 小時後溫習鞏固";
+    } else if (elapsedMs > 0 && elapsedMs <= 6000 && ((prev?.reps || 0) >= 1 || elapsedMs <= 4200)) {
+      grade = "easy";
+      label = "直覺秒答命中";
+      nextLabel = intervals.easy;
+      reason = `反應很快，系統自動拉長到 ${intervals.easy}後再喚醒`;
+    }
+
+    recordSrsRating(cardId, grade, wasCorrect);
+
+    return {
+      cardId,
+      grade,
+      wasCorrect,
+      label,
+      nextLabel,
+      reason,
+      guessedOverride: false
+    };
+  }
+
+  function renderAutoSrsBanner(autoInfo, cfg) {
+    if (!autoInfo) return "";
+    const c = cfg || {};
+    const ok = autoInfo.wasCorrect && !autoInfo.guessedOverride;
+    const pillStyle = ok
+      ? "background: var(--brand-soft); color: var(--brand-ink);"
+      : "background: var(--terracotta-soft); color: var(--terracotta);";
+
+    return `
+      <div style="padding: 13px 16px; border-radius: var(--radius-md); margin-bottom: 16px; background: ${
+        ok ? "var(--success-soft)" : "var(--danger-soft)"
+      }; color: var(--ink-primary);">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <strong style="font-size: 0.96rem;">
+              ${
+                autoInfo.guessedOverride
+                  ? "🎲 已幫你改列為「猜對重練」"
+                  : autoInfo.wasCorrect
+                  ? "🎯 答對了！"
+                  : "💡 這題差一點點！"
+              }
+            </strong>
+            <span class="fc-pos-pill" style="font-family: var(--font-sans); font-size: 0.78rem; ${pillStyle}">
+              🤖 系統自動排程：${esc(autoInfo.label)}（${esc(autoInfo.nextLabel)}後複習）
+            </span>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            ${
+              ok && c.guessContext
+                ? `<button
+                    type="button"
+                    class="icon-btn"
+                    style="height: 34px; font-size: 0.78rem;"
+                    data-mark-guessed="${esc(c.guessContext)}"
+                    title="如果是矇對的，點一下讓系統改排 1 分鐘後再考一次"
+                  >
+                    🎲 其實是猜對的
+                  </button>`
+                : ""
+            }
+            ${
+              c.nextBtnId
+                ? `<button type="button" class="primary-btn" id="${esc(c.nextBtnId)}" style="height: 36px; padding: 0 16px;">
+                    ${esc(c.nextBtnLabel || "下一題 →")}
+                  </button>`
+                : ""
+            }
+          </div>
+        </div>
+        ${
+          c.extraNote
+            ? `<p style="margin: 8px 0 0 0; font-size: 0.87rem; color: var(--ink-primary); line-height: 1.5;">
+                ${esc(c.extraNote)}
+              </p>`
+            : ""
+        }
+      </div>
+    `;
   }
 
   function bumpAttemptActivity(cardId, wasCorrect) {
@@ -607,28 +723,15 @@
       .join("");
 
     const feedbackBanner = options.feedbackHtml || "";
-    const srsFooter = options.showSrsButtons
+    const srsFooter = options.bottomNextBtnId
       ? `
-        <div>
-          <p class="srs-prompt-title">這張字的「畫面與語感」現在進到腦袋裡了嗎？（點擊自動排入記憶曲線並換下一張）</p>
-          <div class="srs-rating-grid">
-            <button type="button" class="srs-btn again" data-srs-rate="again">
-              <span class="srs-btn-title">沒畫面</span>
-              <span class="srs-btn-interval">${intervals.again}後重見</span>
-            </button>
-            <button type="button" class="srs-btn hard" data-srs-rate="hard">
-              <span class="srs-btn-title">有點卡</span>
-              <span class="srs-btn-interval">${intervals.hard}後</span>
-            </button>
-            <button type="button" class="srs-btn good" data-srs-rate="good">
-              <span class="srs-btn-title">順口有感</span>
-              <span class="srs-btn-interval">${intervals.good}後</span>
-            </button>
-            <button type="button" class="srs-btn easy" data-srs-rate="easy">
-              <span class="srs-btn-title">秒懂直覺</span>
-              <span class="srs-btn-interval">${intervals.easy}後</span>
-            </button>
-          </div>
+        <div style="margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--border-hairline); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+          <span style="font-size: 0.8rem; color: var(--ink-muted);">
+            🤖 記憶曲線已由系統自動分級排程（支援快捷鍵：空白鍵／Enter 下一題）
+          </span>
+          <button type="button" class="primary-btn" id="${esc(options.bottomNextBtnId)}">
+            ${esc(options.bottomNextBtnLabel || "下一題 →")}
+          </button>
         </div>
       `
       : "";
@@ -1721,6 +1824,9 @@
     ui.vibeChosenOrigIdx = null;
     ui.vibePeeked = false;
     ui.vibeShowLifesaver = false;
+    ui.vibeStartedAt = Date.now();
+    ui.vibeUsedHint = false;
+    ui.vibeAutoSrs = null;
     const rawOpts = (card.scenario?.vibeOptions || []).map((text, origIdx) => ({
       text,
       origIdx
@@ -1730,6 +1836,22 @@
     if (state.settings.blindAudio && ui.view === "vibe") {
       setTimeout(() => speakText(card.scenario?.sentence), 120);
     }
+  }
+
+  function answerVibeOption(origIdx) {
+    if (ui.vibeChosenOrigIdx !== null) return;
+    const card = getCardById(ui.vibeCurrentId);
+    if (!card) return;
+    ui.vibeChosenOrigIdx = Number(origIdx);
+    const correctOrigIdx = Number(card.scenario?.vibeAnswer || 0);
+    const wasCorrect = ui.vibeChosenOrigIdx === correctOrigIdx;
+    ui.vibeAutoSrs = autoGradeAndRecordSrs(card.id, {
+      wasCorrect,
+      elapsedMs: Date.now() - (ui.vibeStartedAt || Date.now()),
+      usedHint: ui.vibeUsedHint
+    });
+    renderVibeView();
+    speakText(card.word);
   }
 
   function renderVibeSceneFilters() {
@@ -1826,18 +1948,16 @@
 
     let revealHtml = "";
     if (answered) {
-      const hit = ui.vibeChosenOrigIdx === correctOrigIdx;
-      const fb = `
-        <div style="padding: 12px 15px; border-radius: var(--radius-md); margin-bottom: 16px; background: ${
-          hit ? "var(--success-soft)" : "var(--danger-soft)"
-        }; color: var(--ink-primary); font-size: 0.9rem;">
-          <strong>${hit ? "🎯 語感直覺命中！" : "💡 氣場校準一下："}</strong>
-          ${esc(card.scenario?.vibeWhy || "")}
-        </div>
-      `;
+      const fb = renderAutoSrsBanner(ui.vibeAutoSrs, {
+        nextBtnId: "btn-next-vibe-top",
+        nextBtnLabel: "下一題 →",
+        guessContext: "vibe",
+        extraNote: card.scenario?.vibeWhy || ""
+      });
       revealHtml = renderHologramSection(card, {
         feedbackHtml: fb,
-        showSrsButtons: true
+        bottomNextBtnId: "btn-next-vibe-bottom",
+        bottomNextBtnLabel: "下一題 →"
       });
     }
 
@@ -2890,23 +3010,39 @@
     if (mode === "due") {
       targets = getDueCards();
     } else {
-      // Weakest or unseen 10 cards
+      // Prioritize words from packs already started, then learning, then foundation Stage 1 unseen
       const learning = all.filter((c) => state.srs[c.id] && state.srs[c.id].level !== "mastered");
-      const unseen = all.filter((c) => !state.srs[c.id]);
-      targets = shuffleArray([...learning, ...unseen]).slice(0, 10);
+      const stage1Unseen = all.filter((c) => !state.srs[c.id] && Number(c.packNum || 99) <= 5);
+      const otherUnseen = all.filter((c) => !state.srs[c.id] && Number(c.packNum || 99) > 5);
+      targets = [
+        ...shuffleArray(learning),
+        ...shuffleArray(stage1Unseen),
+        ...shuffleArray(otherUnseen)
+      ].slice(0, 10);
       if (!targets.length) targets = shuffleArray(all).slice(0, 10);
     }
     if (!targets.length) return;
 
     ui.srsSession = {
       active: true,
-      queue: targets.map((c, idx) => ({
-        cardId: c.id,
-        format: idx % 2 === 1 && c.chunkQuiz ? "chunk" : "vibe"
-      })),
+      queue: targets.map((c, idx) => {
+        const reps = state.srs[c.id]?.reps || 0;
+        // Weak or brand-new words start with direct recognition; familiar words test context/chunks
+        let format = "vibe";
+        if (reps === 0) {
+          format = "basic";
+        } else if (idx % 2 === 1 && c.chunkQuiz) {
+          format = "chunk";
+        }
+        return { cardId: c.id, format };
+      }),
       index: 0,
       optionsShuffled: [],
-      chosenIdx: null
+      chosenIdx: null,
+      startedAt: Date.now(),
+      showHint: false,
+      usedHint: false,
+      autoSrs: null
     };
     prepareCurrentSrsStep();
     renderSrsView();
@@ -2919,17 +3055,70 @@
     const card = getCardById(item.cardId);
     if (!card) return;
     sess.chosenIdx = null;
-    if (item.format === "chunk" && card.chunkQuiz) {
+    sess.startedAt = Date.now();
+    sess.showHint = false;
+    sess.usedHint = false;
+    sess.autoSrs = null;
+
+    if (item.format === "basic") {
+      const all = getAllCards();
+      const sameLv = all.filter(
+        (c) => c.id !== card.id && String(c.level) === String(card.level)
+      );
+      const pool = sameLv.length >= 3 ? sameLv : all.filter((c) => c.id !== card.id);
+      const distractors = shuffleArray(pool).slice(0, 3);
+      sess.optionsShuffled = shuffleArray([
+        { text: card.zhDef || card.coreFeel, sub: card.pos || "", isCorrect: true },
+        ...distractors.map((d) => ({
+          text: d.zhDef || d.coreFeel,
+          sub: d.pos || "",
+          isCorrect: false
+        }))
+      ]);
+      setTimeout(() => speakText(card.word), 100);
+    } else if (item.format === "chunk" && card.chunkQuiz) {
       const ans = Number(card.chunkQuiz.answer || 0);
       sess.optionsShuffled = shuffleArray(
-        card.chunkQuiz.options.map((t, idx) => ({ text: t, isCorrect: idx === ans }))
+        card.chunkQuiz.options.map((t, idx) => ({ text: t, sub: "", isCorrect: idx === ans }))
       );
     } else {
       const ans = Number(card.scenario?.vibeAnswer || 0);
       sess.optionsShuffled = shuffleArray(
-        (card.scenario?.vibeOptions || []).map((t, idx) => ({ text: t, isCorrect: idx === ans }))
+        (card.scenario?.vibeOptions || []).map((t, idx) => ({
+          text: t,
+          sub: "",
+          isCorrect: idx === ans
+        }))
       );
     }
+  }
+
+  function answerSrsStepOption(idx) {
+    const sess = ui.srsSession;
+    if (!sess.active || sess.chosenIdx !== null) return;
+    const step = sess.queue[sess.index];
+    const card = getCardById(step?.cardId);
+    if (!step || !card) return;
+    sess.chosenIdx = Number(idx);
+    const wasCorrect = Boolean(sess.optionsShuffled[sess.chosenIdx]?.isCorrect);
+    sess.autoSrs = autoGradeAndRecordSrs(card.id, {
+      wasCorrect,
+      elapsedMs: Date.now() - (sess.startedAt || Date.now()),
+      usedHint: sess.usedHint
+    });
+    renderSrsView();
+    speakText(card.word);
+  }
+
+  function advanceSrsStep() {
+    const sess = ui.srsSession;
+    if (!sess.active) return;
+    sess.index += 1;
+    if (sess.index < sess.queue.length) {
+      prepareCurrentSrsStep();
+    }
+    renderSrsView();
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function renderSrsView() {
@@ -2941,9 +3130,9 @@
       if (sess.index >= sess.queue.length) {
         mount.innerHTML = `
           <div class="paper-card" style="text-align: center; padding: 38px 24px;">
-            <h2 style="font-size: 1.5rem; font-weight: 800; margin: 0 0 10px 0;">今日語感喚醒完成！</h2>
+            <h2 style="font-size: 1.5rem; font-weight: 800; margin: 0 0 10px 0;">🎉 今日記憶喚醒完成！</h2>
             <p style="color: var(--ink-secondary); margin: 0 0 22px 0;">
-              你剛完成了 ${sess.queue.length} 張記憶曲線雙模複習，大腦對這些聲音與情境的直覺又更穩固了一層。
+              你剛完成了 ${sess.queue.length} 張複習，系統已根據每題的對錯與答題速度自動排好下次最佳複習時間！
             </p>
             <button type="button" class="primary-btn" id="btn-finish-srs-session">返回記憶曲線總覽</button>
           </div>
@@ -2954,28 +3143,105 @@
       const step = sess.queue[sess.index];
       const card = getCardById(step.cardId);
       const answered = sess.chosenIdx !== null;
+      const isLast = sess.index + 1 >= sess.queue.length;
       const keys = ["A", "B", "C", "D"];
 
-      const promptBox =
-        step.format === "chunk"
-          ? `
-            <div class="scenario-stage">
-              <p class="scenario-sentence">${esc(card.chunkQuiz.sentenceWithBlank)}</p>
+      let promptBox = "";
+      if (step.format === "basic") {
+        promptBox = `
+          <div style="text-align: center; padding: 18px 10px 14px;">
+            <span class="fc-pos-pill">${esc(card.pos || "核心詞")}</span>
+            <h3 style="font-size: clamp(1.9rem, 4.8vw, 2.6rem); font-weight: 800; margin: 8px 0 4px; letter-spacing: -0.02em;">
+              ${esc(card.word)}
+            </h3>
+            ${card.phonetic ? `<div class="word-phonetic" style="margin-bottom: 10px;">${esc(card.phonetic)}</div>` : ""}
+            <div style="display: flex; justify-content: center; gap: 8px; flex-wrap: wrap;">
+              <button type="button" class="speak-btn" data-speak-text="${esc(card.word)}">🔊 聽單字發音</button>
+              ${
+                !answered
+                  ? `<button type="button" class="icon-btn" id="btn-srs-lifesaver">
+                      ${sess.showHint ? "🙈 收起提示" : "💡 看搭配詞提示"}
+                    </button>`
+                  : ""
+              }
             </div>
-            <p class="vibe-question-label">記憶喚醒（順口語塊）：選出最道地順口的英文搭檔</p>
-          `
-          : `
-            <div class="scenario-stage">
-              <p class="scenario-sentence">${renderHighlightedSentence(
-                card.scenario?.sentence,
-                card.scenario?.highlight
-              )}</p>
+            ${
+              sess.showHint && !answered
+                ? `<div class="lifesaver-box" style="text-align: left; margin-top: 12px;">
+                    🗣️ 常見搭配：<strong>${esc(card.chunks?.[0]?.en || card.word)}</strong>
+                    ${card.scenario?.contextTag ? `（場合：${esc(card.scenario.contextTag)}）` : ""}
+                  </div>`
+                : ""
+            }
+          </div>
+          <p class="vibe-question-label"><span>記憶喚醒（基礎認字）：請選出「${esc(card.word)}」的意思</span></p>
+        `;
+      } else if (step.format === "chunk" && card.chunkQuiz) {
+        const rightText =
+          card.chunkQuiz.options[Number(card.chunkQuiz.answer || 0)] || card.word;
+        const blankDisplay = answered
+          ? `<span class="vibe-highlight">${esc(rightText)}</span>`
+          : `<span style="display:inline-block; min-width: 110px; border-bottom: 2px solid var(--brand); text-align:center; color:var(--brand-ink); font-family:var(--font-mono);">________</span>`;
+        const formattedBlank = esc(card.chunkQuiz.sentenceWithBlank || "").replace(
+          /_{3,}/,
+          blankDisplay
+        );
+        promptBox = `
+          <div class="scenario-stage">
+            <p class="scenario-sentence">${formattedBlank}</p>
+            ${
+              !answered
+                ? `<div style="margin-top: 8px;">
+                    <button type="button" class="icon-btn" id="btn-srs-lifesaver">
+                      ${sess.showHint ? "🙈 收起線索" : "🛟 看不懂句子？顯示中文線索"}
+                    </button>
+                  </div>`
+                : ""
+            }
+            ${
+              sess.showHint && !answered
+                ? `<div class="lifesaver-box">
+                    🛟 <strong>中文線索：</strong>這句想表達「<strong>${esc(
+                      card.chunks?.[0]?.zh || card.zhDef || card.coreFeel
+                    )}</strong>」（核心單字意思：${esc(card.zhDef || card.coreFeel)}）
+                  </div>`
+                : ""
+            }
+          </div>
+          <p class="vibe-question-label"><span>記憶喚醒（順口語塊）：選出最道地順口的英文搭檔</span></p>
+        `;
+      } else {
+        promptBox = `
+          <div class="scenario-stage">
+            <p class="scenario-sentence">${renderHighlightedSentence(
+              card.scenario?.sentence,
+              card.scenario?.highlight
+            )}</p>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
               <button type="button" class="speak-btn" data-speak-text="${esc(card.scenario?.sentence || "")}">
                 🔊 聽整句語氣
               </button>
+              ${
+                !answered
+                  ? `<button type="button" class="icon-btn" id="btn-srs-lifesaver">
+                      ${sess.showHint ? "🙈 收起線索" : "🛟 看不懂句子？顯示中文線索"}
+                    </button>`
+                  : ""
+              }
             </div>
-            <p class="vibe-question-label">記憶喚醒（情境氣場）：${esc(card.scenario?.vibeQuestion || "")}</p>
-          `;
+            ${
+              sess.showHint && !answered
+                ? `<div class="lifesaver-box">
+                    🛟 <strong>中文線索：</strong>重點字 <strong>${esc(card.word)} (${esc(
+                    card.pos || ""
+                  )})</strong> 的意思是「<strong>${esc(card.zhDef || card.coreFeel)}</strong>」
+                  </div>`
+                : ""
+            }
+          </div>
+          <p class="vibe-question-label"><span>記憶喚醒（情境氣場）：${esc(card.scenario?.vibeQuestion || "")}</span></p>
+        `;
+      }
 
       const optsHtml = sess.optionsShuffled
         .map((opt, idx) => {
@@ -2988,16 +3254,30 @@
           return `
             <button type="button" class="${cls}" data-srs-step-pick="${idx}" ${answered ? "disabled" : ""}>
               <span class="option-key">${keys[idx]}</span>
-              <span>${esc(opt.text)}</span>
+              <span>
+                <strong>${esc(opt.text)}</strong>
+                ${opt.sub ? `<span style="margin-left: 8px; font-size: 0.8rem; color: var(--ink-muted);">${esc(opt.sub)}</span>` : ""}
+              </span>
             </button>
           `;
         })
         .join("");
 
+      const nextLabel = isLast ? "完成本次複習 🎉" : "下一題 →";
+      const extraNote =
+        step.format === "chunk"
+          ? card.chunkQuiz?.note || ""
+          : step.format === "vibe"
+          ? card.scenario?.vibeWhy || ""
+          : `${card.word} (${card.pos || ""})：${card.zhDef || card.coreFeel}`;
+
       mount.innerHTML = `
         <article class="paper-card">
           <div class="card-topbar">
-            <span class="scene-tag">SRS 記憶喚醒 ${sess.index + 1} / ${sess.queue.length}</span>
+            <div class="tag-group">
+              <span class="scene-tag">SRS 記憶喚醒 ${sess.index + 1} / ${sess.queue.length}</span>
+              ${card.packNum ? `<span class="pack-num-pill">第 ${String(card.packNum).padStart(2, "0")} 包</span>` : ""}
+            </div>
             <button type="button" class="icon-btn" id="btn-exit-srs-session">結束本次複習</button>
           </div>
           ${promptBox}
@@ -3005,7 +3285,14 @@
           ${
             answered
               ? renderHologramSection(card, {
-                  showSrsButtons: true
+                  feedbackHtml: renderAutoSrsBanner(sess.autoSrs, {
+                    nextBtnId: "btn-next-srs-top",
+                    nextBtnLabel: nextLabel,
+                    guessContext: "srs",
+                    extraNote
+                  }),
+                  bottomNextBtnId: "btn-next-srs-bottom",
+                  bottomNextBtnLabel: nextLabel
                 })
               : ""
           }
@@ -3049,10 +3336,10 @@
 
       <div class="paper-card" style="margin-bottom: 20px;">
         <h2 style="font-size: 1.2rem; font-weight: 800; margin: 0 0 8px 0;">
-          免費完整 SM-2 智慧間隔重複（無任何付費牆）
+          🤖 全自動 SM-2 智慧記憶排程（不用自己猜熟不熟）
         </h2>
         <p style="font-size: 0.9rem; color: var(--ink-secondary); margin: 0 0 18px 0;">
-          系統會根據你每次對單字畫面的熟悉度（1 分鐘 → 12 小時 → 3 天 → 7 天以上），在記憶快要模糊的那一刻自動排程喚醒，並交替出「情境盲測」與「語塊順口題」防止死背位置。
+          你只要專心選答案就好！系統會根據你的<strong>答題對錯、反應速度與是否點開中文提示</strong>，自動幫單字分類排程（答錯 1 分鐘後重練 → 看提示／想較久 12 小時後確認 → 穩定答對 3 天後 → 直覺秒答 7 天以上）。
         </p>
         <div style="display: flex; gap: 10px; flex-wrap: wrap;">
           ${
@@ -3063,7 +3350,7 @@
               : ""
           }
           <button type="button" class="secondary-btn" id="btn-start-boost-srs">
-            ${dueCards.length > 0 ? "額外抽 10 張強化微弱／新字" : "目前無到期卡・抽 10 張新字／微弱字熱身 →"}
+            ${dueCards.length > 0 ? "額外抽 10 張強化微弱／基礎新字" : "目前無到期卡・從基礎包抽 10 張熱身 →"}
           </button>
         </div>
       </div>
@@ -4458,6 +4745,7 @@ ${
 
       if (target.closest("#btn-vibe-lifesaver")) {
         ui.vibeShowLifesaver = !ui.vibeShowLifesaver;
+        if (ui.vibeShowLifesaver) ui.vibeUsedHint = true;
         renderVibeView();
         return;
       }
@@ -4477,43 +4765,49 @@ ${
 
       if (target.closest("#btn-peek-sentence")) {
         ui.vibePeeked = true;
+        ui.vibeUsedHint = true;
         renderVibeView();
         return;
       }
 
-      if (target.closest("#btn-skip-vibe-card")) {
+      if (
+        target.closest("#btn-skip-vibe-card") ||
+        target.closest("#btn-next-vibe-top") ||
+        target.closest("#btn-next-vibe-bottom")
+      ) {
         pickNextVibeCard(ui.vibeCurrentId);
         renderVibeView();
+        window.scrollTo({ top: 0, behavior: "smooth" });
         return;
       }
 
-      // Vibe option selection
+      // Vibe option selection (auto-schedules SRS immediately)
       const vibeOpt = target.closest("[data-vibe-pick]");
       if (vibeOpt && ui.vibeChosenOrigIdx === null) {
-        ui.vibeChosenOrigIdx = Number(vibeOpt.getAttribute("data-vibe-pick"));
-        renderVibeView();
-        const card = getCardById(ui.vibeCurrentId);
-        if (card) speakText(card.word);
+        answerVibeOption(Number(vibeOpt.getAttribute("data-vibe-pick")));
         return;
       }
 
-      // SRS rating buttons (works in both Vibe Check and SRS Session)
-      const srsRateBtn = target.closest("[data-srs-rate]");
-      if (srsRateBtn) {
-        const grade = srsRateBtn.getAttribute("data-srs-rate");
-        if (ui.view === "srs" && ui.srsSession.active) {
-          const step = ui.srsSession.queue[ui.srsSession.index];
-          const wasCorrect = Boolean(ui.srsSession.optionsShuffled[ui.srsSession.chosenIdx]?.isCorrect);
-          recordSrsRating(step.cardId, grade, wasCorrect);
-          ui.srsSession.index += 1;
-          prepareCurrentSrsStep();
+      // Optional one-tap override when user guessed an answer right
+      const guessedBtn = target.closest("[data-mark-guessed]");
+      if (guessedBtn) {
+        const ctx = guessedBtn.getAttribute("data-mark-guessed");
+        if (ctx === "srs" && ui.srsSession.active && ui.srsSession.autoSrs) {
+          recordSrsRating(ui.srsSession.autoSrs.cardId, "again", false);
+          ui.srsSession.autoSrs.grade = "again";
+          ui.srsSession.autoSrs.label = "猜對改列加強";
+          ui.srsSession.autoSrs.nextLabel = "1 分鐘";
+          ui.srsSession.autoSrs.guessedOverride = true;
           renderSrsView();
-        } else if (ui.vibeCurrentId) {
-          const card = getCardById(ui.vibeCurrentId);
-          const wasCorrect = ui.vibeChosenOrigIdx === Number(card?.scenario?.vibeAnswer || 0);
-          recordSrsRating(ui.vibeCurrentId, grade, wasCorrect);
-          pickNextVibeCard(ui.vibeCurrentId);
+          showToast("🎲 已改排 1 分鐘後優先重考這字！");
+        } else if (ctx === "vibe" && ui.vibeAutoSrs) {
+          recordSrsRating(ui.vibeAutoSrs.cardId, "again", false);
+          ui.vibeAutoSrs.grade = "again";
+          ui.vibeAutoSrs.label = "猜對改列加強";
+          ui.vibeAutoSrs.nextLabel = "1 分鐘";
+          ui.vibeAutoSrs.guessedOverride = true;
           renderVibeView();
+          showToast("🎲 已改排 1 分鐘後優先重考這字！");
         }
         return;
       }
@@ -4589,14 +4883,20 @@ ${
         renderSrsView();
         return;
       }
+      if (target.closest("#btn-srs-lifesaver")) {
+        ui.srsSession.showHint = !ui.srsSession.showHint;
+        if (ui.srsSession.showHint) ui.srsSession.usedHint = true;
+        renderSrsView();
+        return;
+      }
+      if (target.closest("#btn-next-srs-top") || target.closest("#btn-next-srs-bottom")) {
+        advanceSrsStep();
+        return;
+      }
 
       const srsStepPick = target.closest("[data-srs-step-pick]");
       if (srsStepPick && ui.srsSession.chosenIdx === null) {
-        ui.srsSession.chosenIdx = Number(srsStepPick.getAttribute("data-srs-step-pick"));
-        renderSrsView();
-        const step = ui.srsSession.queue[ui.srsSession.index];
-        const card = getCardById(step?.cardId);
-        if (card) speakText(card.word);
+        answerSrsStepOption(Number(srsStepPick.getAttribute("data-srs-step-pick")));
         return;
       }
 
@@ -4840,16 +5140,30 @@ ${
         return;
       }
 
+      if (ui.view === "srs" && ui.srsSession.active && ui.srsSession.index < ui.srsSession.queue.length) {
+        if (["1", "2", "3", "4"].includes(e.key) && ui.srsSession.chosenIdx === null) {
+          const idx = Number(e.key) - 1;
+          if (ui.srsSession.optionsShuffled[idx]) {
+            answerSrsStepOption(idx);
+          }
+        } else if ((e.key === "Enter" || e.code === "Space") && ui.srsSession.chosenIdx !== null) {
+          e.preventDefault();
+          advanceSrsStep();
+        }
+        return;
+      }
+
       if (ui.view === "vibe") {
         if (["1", "2", "3", "4"].includes(e.key) && ui.vibeChosenOrigIdx === null) {
           const idx = Number(e.key) - 1;
           const opt = ui.vibeOptionsShuffled[idx];
           if (opt) {
-            ui.vibeChosenOrigIdx = opt.origIdx;
-            renderVibeView();
-            const card = getCardById(ui.vibeCurrentId);
-            if (card) speakText(card.word);
+            answerVibeOption(opt.origIdx);
           }
+        } else if ((e.key === "Enter" || e.code === "Space") && ui.vibeChosenOrigIdx !== null) {
+          e.preventDefault();
+          pickNextVibeCard(ui.vibeCurrentId);
+          renderVibeView();
         } else if (e.code === "Space") {
           e.preventDefault();
           const card = getCardById(ui.vibeCurrentId);
@@ -4894,7 +5208,7 @@ ${
     });
   }
 
-  const APP_BUILD = "20261217v4";
+  const APP_BUILD = "20261221v5";
 
   // ==================== Initialize App ====================
   function init() {
